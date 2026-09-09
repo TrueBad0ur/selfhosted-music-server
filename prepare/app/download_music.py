@@ -62,6 +62,16 @@ _UNREQUESTED_VARIANTS = (
 _CJK_RE = re.compile(r"[぀-ヿ㐀-鿿豈-﫿]")
 _REMASTER_TITLE_RE = re.compile(r"\bremaster(?:ed)?\b", re.IGNORECASE)
 _TRAILING_PAREN_RE = re.compile(r"\s*[\(\[][\d./\-]+[\)\]]\s*$")
+_PRODUCER_CREDIT_RE = re.compile(r"\s*[\(\[]prod(?:uced)?\.?\s*(?:by\s+)?[^)\]]*[\)\]]", re.IGNORECASE)
+
+
+def _strip_producer_credit(title: str) -> str:
+    """Strip a "(prod. by X)"/"(prod X)" producer credit some catalogs (Deezer
+    especially) bake into the track title - almost no YouTube/SoundCloud/etc
+    upload repeats it verbatim, so searching or scoring against the raw title
+    finds nothing even when the right upload exists. Only affects matching -
+    the caller's own copy of the title (used for the saved tag) is untouched."""
+    return _PRODUCER_CREDIT_RE.sub("", title).strip()
 
 
 def _find_artist_folder(music_root: Path, requested: str, canonical: str) -> Path:
@@ -750,6 +760,7 @@ def ytdlp_download(
     """Search all sources and download the first relevant candidate, atomically
     publishing it to `destination`."""
     destination = Path(destination)
+    title = _strip_producer_credit(title)
     if destination.exists():
         print(f"  [SKIP] already exists: {destination.name}")
         return True
@@ -816,6 +827,7 @@ def find_track_sources(
     """List candidate sources for a track (best first, already ranked/filtered
     by each finder) without downloading anything - used to let a user pick a
     different source than whatever ytdlp_download picked originally."""
+    title = _strip_producer_credit(title)
     finders = (
         _youtube_candidates, _youtube_music_candidates,
         _soundcloud_candidates, _zaycev_candidates, _pesnime_candidates,
@@ -935,6 +947,29 @@ def download_replacement(artist: str, title: str, destination: Path, source: str
     backup.unlink(missing_ok=True)
     print(f"  [✓] replaced {destination.name} ({destination.stat().st_size // 1024} KB)")
     return True
+
+
+def fetch_track_preview(
+    artist: str, title: str, album: str | None, destination: Path,
+) -> tuple[bool, str]:
+    """Download just the single best-ranked candidate for a track, no tag
+    writing - lets a search result be listened to before committing to a
+    real download. Reuses the same ranked search find_track_sources already
+    does for the Library "replace source" picker."""
+    candidates = find_track_sources(artist, title, album, limit=1)
+    if not candidates:
+        return False, "no candidates found"
+    best = candidates[0]
+    candidate = {
+        "_download_url": best["url"],
+        "_source": best["source"] or "unknown",
+        "_direct_audio": best["direct_audio"],
+        "title": best.get("title") or title,
+    }
+    if candidate["_direct_audio"]:
+        candidate["_headers"] = _DIRECT_AUDIO_HEADERS.get(best["source"], {"User-Agent": "Mozilla/5.0"})
+    ok, last_error, _ = _fetch_candidate(candidate, destination, relaxed=True)
+    return ok, last_error
 
 
 def _write_canonical_tags(

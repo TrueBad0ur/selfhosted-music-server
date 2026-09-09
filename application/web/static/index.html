@@ -99,6 +99,7 @@ input[type=text]::placeholder { color: #6a6a6a; }
 .track-row:last-child { border-bottom: none; }
 .track-num { color: var(--muted); font-size: 12px; width: 22px; text-align: right; flex-shrink: 0; }
 .track-title { flex: 1; }
+.track-preview:empty { display: none; }
 .track-st { font-size: 11px; color: var(--muted); flex-shrink: 0; }
 .track-st.done { color: var(--success); }
 .track-st.running { color: var(--warn); }
@@ -610,6 +611,8 @@ function renderTracks(artist, album, key, trackList) {
       : `<span class="track-st" id="tst-${tkey}"></span><button class="btn xs secondary" id="tbtn-${tkey}">↓</button>`;
     return `<div class="track-row">
       <span class="track-num">${t.num}</span>
+      <button class="btn xs secondary" id="tplay-${tkey}" title="Preview (fetches a source first, takes a bit)">▶</button>
+      <span class="track-preview" id="tprev-${tkey}"></span>
       <span class="track-title">${esc(t.title)}</span>
       ${action}
     </div>`;
@@ -618,6 +621,56 @@ function renderTracks(artist, album, key, trackList) {
     const tkey = btn.id.slice(5);
     btn.addEventListener('click', () => dlTrack(tkey, btn));
   });
+  tracks.querySelectorAll('button[id^="tplay-"]').forEach(btn => {
+    const tkey = btn.id.slice(6);
+    btn.addEventListener('click', () => playPreview(tkey));
+  });
+}
+
+let _previewTkey = null;
+let _previewObjectUrl = null;
+
+function _clearPreview(tkey) {
+  const slot = document.getElementById('tprev-'+tkey);
+  if (slot) slot.innerHTML = '';
+  const btn = document.getElementById('tplay-'+tkey);
+  if (btn) { btn.style.display = ''; btn.disabled = false; btn.textContent = '▶'; }
+}
+
+async function playPreview(tkey) {
+  const {artist, title, album} = _trackMeta[tkey] || {};
+  if (!artist) return;
+  const slot = document.getElementById('tprev-'+tkey);
+  const btn = document.getElementById('tplay-'+tkey);
+  if (!slot || !btn) return;
+
+  if (_previewTkey && _previewTkey !== tkey) _clearPreview(_previewTkey);
+  _previewTkey = tkey;
+  btn.disabled = true; btn.textContent = '…';
+  try {
+    const url = 'api/track/preview?artist='+encodeURIComponent(artist)+'&title='+encodeURIComponent(title)
+      + (album ? '&album='+encodeURIComponent(album) : '');
+    const r = await fetch(url);
+    if (!r.ok) {
+      const data = await r.json().catch(()=>({}));
+      throw new Error(data.error || 'Preview failed');
+    }
+    const blob = await r.blob();
+    if (_previewObjectUrl) URL.revokeObjectURL(_previewObjectUrl);
+    _previewObjectUrl = URL.createObjectURL(blob);
+    const audio = document.createElement('audio');
+    audio.controls = true;
+    audio.autoplay = true;
+    audio.src = _previewObjectUrl;
+    audio.style.cssText = 'height:26px;max-width:220px;vertical-align:middle';
+    slot.appendChild(audio);
+    btn.style.display = 'none';
+  } catch(e) {
+    window.alert(e.message);
+    _previewTkey = null;
+    btn.disabled = false;
+    btn.textContent = '▶';
+  }
 }
 
 async function dlTrack(tkey, btn) {

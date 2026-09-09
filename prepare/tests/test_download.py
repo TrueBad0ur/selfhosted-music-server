@@ -13,6 +13,44 @@ class DownloadTests(unittest.TestCase):
     def test_safe_component_blocks_path_traversal(self):
         self.assertEqual(download_music.safe_component("../A/B", "x"), "_A_B")
 
+    def test_strip_producer_credit(self):
+        self.assertEqual(download_music._strip_producer_credit("Imandra (prod. by jodyrelax)"), "Imandra")
+        self.assertEqual(download_music._strip_producer_credit("Track (Prod Kanye)"), "Track")
+        self.assertEqual(download_music._strip_producer_credit("Track [prod. X]"), "Track")
+        # Unrelated parentheticals (feat., official, etc.) are a different
+        # mechanism (_title_match_key) and must survive untouched here.
+        self.assertEqual(
+            download_music._strip_producer_credit("Track (feat. Someone)"), "Track (feat. Someone)",
+        )
+
+    def test_download_strips_producer_credit_before_searching(self):
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp) / "Artist - Track.mp3"
+            queries = []
+
+            def fake_run(command, **kwargs):
+                if "--dump-single-json" in command:
+                    queries.append(command[1])
+                    return MagicMock(
+                        returncode=0,
+                        stdout=(
+                            '{"entries":[{"id":"official-id","title":"Artist - Track",'
+                            '"channel":"Artist","uploader":"Artist"}]}'
+                        ),
+                        stderr="",
+                    )
+                output = next(item for item in command if "%(id)s.%(ext)s" in item)
+                (Path(output).parent / "id.mp3").write_bytes(b"audio")
+                return MagicMock(returncode=0, stderr="")
+
+            with patch("download_music.subprocess.run", side_effect=fake_run):
+                self.assertTrue(
+                    download_music.ytdlp_download("Artist", "Track (prod. by Someone)", destination),
+                )
+            self.assertEqual(destination.read_bytes(), b"audio")
+            self.assertTrue(queries)
+            self.assertNotIn("prod", queries[0].lower())
+
     def test_download_isolated_and_atomic(self):
         with tempfile.TemporaryDirectory() as temp:
             destination = Path(temp) / "Artist - Track.mp3"
@@ -39,6 +77,32 @@ class DownloadTests(unittest.TestCase):
                 self.assertTrue(download_music.ytdlp_download("Artist", "Track", destination))
             self.assertEqual(destination.read_bytes(), b"audio")
             self.assertFalse(any(path.name.startswith(".download-") for path in destination.parent.iterdir()))
+
+    def test_fetch_track_preview_uses_top_ranked_candidate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp) / "preview.mp3"
+            candidates = [
+                {"source": "YouTube", "title": "Track", "channel": "Artist",
+                 "duration": 200, "url": "https://youtube.test/watch?v=abc", "direct_audio": False},
+            ]
+            with patch("download_music.find_track_sources", return_value=candidates) as find_mock, \
+                 patch("download_music._fetch_candidate", return_value=(True, "", False)) as fetch_mock:
+                ok, error = download_music.fetch_track_preview("Artist", "Track", "Album", destination)
+            self.assertTrue(ok)
+            self.assertEqual(error, "")
+            find_mock.assert_called_once_with("Artist", "Track", "Album", limit=1)
+            candidate_arg = fetch_mock.call_args[0][0]
+            self.assertEqual(candidate_arg["_download_url"], "https://youtube.test/watch?v=abc")
+            self.assertEqual(candidate_arg["_source"], "YouTube")
+            self.assertFalse(candidate_arg["_direct_audio"])
+
+    def test_fetch_track_preview_reports_no_candidates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp) / "preview.mp3"
+            with patch("download_music.find_track_sources", return_value=[]):
+                ok, error = download_music.fetch_track_preview("Artist", "Track", None, destination)
+            self.assertFalse(ok)
+            self.assertEqual(error, "no candidates found")
 
     def test_candidate_ranking_rejects_wrong_or_variant_video(self):
         wrong = {"title": "What is Apathy? How To Break Past It.", "channel": "Doctor"}

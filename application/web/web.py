@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -16,14 +18,14 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from flask import Flask, jsonify, redirect, request, send_from_directory
+from flask import Flask, after_this_request, jsonify, redirect, request, send_file, send_from_directory
 
 PREPARE_APP = os.environ.get("PREPARE_APP", "/prepare_app")
 if PREPARE_APP not in sys.path:
     sys.path.insert(0, PREPARE_APP)
 
 from common import AUDIO_EXTENSIONS, KEEP_REMIXES_MARKER, is_excluded, keeps_remixes, safe_component as _safe_component
-from download_music import check_youtube_access, find_track_sources
+from download_music import check_youtube_access, fetch_track_preview, find_track_sources
 from intake import IntakeError, inspect_file, list_incoming, publish_incoming, resolve_incoming
 from metadata import (
     JUNK_ALBUM_RE,
@@ -508,6 +510,34 @@ def track_sources():
                 expected_duration = float(media.info.length)
     sources = find_track_sources(artist, title, clean_album, expected_duration)
     return jsonify(sources)
+
+
+@app.route("/tools/api/track/preview")
+def track_preview():
+    # Fetches the single best-ranked candidate and streams it back - lets a
+    # search result be listened to before committing to a real download.
+    # Blocking (like the other catalog-lookup routes below): the browser's
+    # <audio> just waits, same as any of these calls hitting yt-dlp.
+    artist = request.args.get("artist", "").strip()
+    album = request.args.get("album", "").strip()
+    title = request.args.get("title", "").strip()
+    if not artist or not title:
+        return jsonify({"error": "artist and title required"}), 400
+    clean_album = re.sub(r"^\d{4}\s*-\s*", "", album) if album else None
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="preview-"))
+    destination = tmp_dir / "preview.mp3"
+    ok, error = fetch_track_preview(artist, title, clean_album, destination)
+    if not ok:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return jsonify({"error": error or "preview failed"}), 502
+
+    @after_this_request
+    def _cleanup(response):
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return response
+
+    return send_file(destination, mimetype="audio/mpeg", conditional=True)
 
 
 @app.route("/tools/api/track/replace", methods=["POST"])
