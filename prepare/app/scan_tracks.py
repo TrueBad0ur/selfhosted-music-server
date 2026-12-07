@@ -79,7 +79,7 @@ def scan_track_numbers(root: Path, fix: bool, lastfm_key: str) -> int:
                 continue
             albums_done += 1
             print(f"\n  {rel}")
-            print(f"      [no Last.fm data] → sequential 1–{n}")
+            print(f"      [no catalog data] → sequential 1–{n}")
             for fpath, f, rank, trck in needs_change:
                 print(f"      [!] {fpath.name}: {trck or '?'} → {rank}")
                 if fix:

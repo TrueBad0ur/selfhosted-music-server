@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Last.fm/MusicBrainz metadata plus yt-dlp download backend."""
+"""Multi-catalog metadata plus yt-dlp download backend."""
 
 from __future__ import annotations
 
@@ -259,10 +259,10 @@ def check_youtube_access() -> tuple[bool, str]:
     string of oddly-sourced tracks."""
     command = [
         "yt-dlp", "ytsearch1:test", "--dump-json", "--no-warnings",
-        "--extractor-args", "youtube:player_client=android,web", *_ytdlp_cookies_args(),
+        "--extractor-args", "youtube:player_client=android_vr", *_ytdlp_cookies_args(),
     ]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=45)
     except subprocess.TimeoutExpired:
         return False, "timed out reaching YouTube"
     except FileNotFoundError:
@@ -278,7 +278,7 @@ def check_youtube_access() -> tuple[bool, str]:
 def _youtube_candidate_details(video_id: str) -> dict:
     command = [
         "yt-dlp", "-J", f"https://www.youtube.com/watch?v={video_id}",
-        "--no-playlist", "--extractor-args", "youtube:player_client=android,web",
+        "--no-playlist", "--extractor-args", "youtube:player_client=android_vr",
         "--quiet", "--no-warnings", *_ytdlp_cookies_args(),
     ]
     try:
@@ -310,7 +310,7 @@ def _youtube_candidates(
         command = [
             "yt-dlp", f"ytsearch10:{query}",
             "--dump-single-json", "--flat-playlist",
-            "--extractor-args", "youtube:player_client=android,web",
+            "--extractor-args", "youtube:player_client=android_vr",
             "--quiet", "--no-warnings", *_ytdlp_cookies_args(),
         ]
         try:
@@ -443,7 +443,7 @@ def _youtube_music_candidates(
     command = [
         "yt-dlp", search_url, "--dump-single-json", "--flat-playlist",
         "--playlist-end", "20", "--quiet", "--no-warnings",
-        "--extractor-args", "youtube:player_client=android,web", *_ytdlp_cookies_args(),
+        "--extractor-args", "youtube:player_client=android_vr", *_ytdlp_cookies_args(),
     ]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=45)
@@ -683,7 +683,7 @@ def _fetch_candidate(
                 "--extract-audio", "--audio-format", "mp3", "--audio-quality", "0",
                 "--output", str(temp_dir / "%(id)s.%(ext)s"),
                 "--add-metadata", "--no-playlist", "--no-cache-dir",
-                "--extractor-args", "youtube:player_client=android,web",
+                "--extractor-args", "youtube:player_client=android_vr",
                 "--quiet", "--no-warnings", *_ytdlp_cookies_args(),
             ]
             if not expected_duration:
@@ -1231,7 +1231,7 @@ def _cmd_download_album_locked(args) -> bool:
         print(f"  [ERROR] metadata lookup failed: {info['error']}")
         return False
     if not info.get("tracks"):
-        print("  [ERROR] no track listing found on Last.fm or MusicBrainz")
+        print("  [ERROR] no track listing found in the metadata catalogs")
         return False
 
     seen_titles = set()
@@ -1472,8 +1472,6 @@ def main() -> int:
             parser.error("--source-url required with --replace-track")
         return 0 if download_replacement(artist, title, Path(file_path), args.source, args.source_url) else 1
 
-    if not args.lastfm_key and (args.artist or args.album or args.track):
-        parser.error("--lastfm-key required (or set LASTFM_KEY)")
     if args.artist and not args.album and not args.track:
         ok = cmd_list_artist(args)
     elif args.album:

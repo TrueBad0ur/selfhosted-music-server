@@ -48,7 +48,7 @@ def scan_singles(root: Path, fix: bool, lastfm_key: str) -> int:
             dest_dir  = p.parent / single_name
             dest_file = dest_dir / fn
             moves.append((fpath, dest_dir, dest_file))
-            source_label = f"Last.fm: {lfm_name!r}" if lfm_name else "filename"
+            source_label = f"catalog: {lfm_name!r}" if lfm_name else "filename"
             print(f"      '{fn}'")
             print(f"      → {artist}/{single_name}/  [{source_label}]")
 

@@ -9,6 +9,46 @@ from common import is_excluded
 
 
 class MetadataTests(unittest.TestCase):
+    def test_artist_search_merges_deezer_and_musicbrainz_without_lastfm(self):
+        deezer = [{
+            "name": "Artist", "nb_fan": 123, "picture_medium": "deezer-cover",
+        }]
+        musicbrainz = [
+            {"id": "artist-id", "name": "Artist", "score": 100},
+            {"id": "other-id", "name": "Other Artist", "score": 91},
+        ]
+        with patch("metadata._deezer_artist_search", return_value=deezer), \
+             patch("metadata._musicbrainz_artist_search", return_value=musicbrainz), \
+             patch("metadata.lastfm_request", side_effect=AssertionError("Last.fm called")):
+            artists = metadata.artist_search("Artist", "unused", limit=10)
+        self.assertEqual([item["name"] for item in artists], ["Artist", "Other Artist"])
+        self.assertEqual(artists[0]["listeners"], 123)
+        self.assertEqual(artists[0]["image"][0]["#text"], "deezer-cover")
+
+    def test_artist_album_entries_merge_deezer_rank_with_musicbrainz_fallback(self):
+        deezer = [{
+            "title": "Popular Album", "fans": 500, "cover_medium": "deezer-cover",
+            "record_type": "album", "release_date": "2020-01-02",
+        }]
+        musicbrainz = [
+            {
+                "id": "popular-id", "title": "Popular Album", "primary-type": "Album",
+                "first-release-date": "2020", "secondary-types": [],
+            },
+            {
+                "id": "missing-id", "title": "Missing EP", "primary-type": "EP",
+                "first-release-date": "2021", "secondary-types": [],
+            },
+        ]
+        with patch("metadata._deezer_artist_albums", return_value=deezer), \
+             patch("metadata._musicbrainz_artist_release_groups", return_value=musicbrainz), \
+             patch("metadata.lastfm_request", side_effect=AssertionError("Last.fm called")):
+            albums = metadata.artist_album_entries("Artist", "unused")
+        self.assertEqual([item["name"] for item in albums], ["Popular Album", "Missing EP"])
+        self.assertEqual(albums[0]["playcount"], 500)
+        self.assertEqual(albums[1]["type"], "EP")
+        self.assertIn("release-group/missing-id/front-250", albums[1]["images"][0]["#text"])
+
     def test_slug_and_transliteration_match(self):
         self.assertEqual(metadata.slug("2020 - Hello, World!"), "helloworld")
         variants = metadata.title_variants("На чёрный день")
@@ -59,12 +99,24 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in studios], ["Studio One"])
         self.assertEqual([item["name"] for item in singles], ["Song - Single"])
 
-    def test_album_info_falls_back_to_musicbrainz(self):
-        with patch("metadata.lastfm_request", side_effect=[{"album": {"name": "A", "artist": "X"}}, {"results": {}}]), \
-             patch("metadata.musicbrainz_album_info", return_value={"tracks": ["One", "Two"], "durations": [60, 70], "year": "2020"}):
+    def test_album_info_uses_musicbrainz_without_lastfm(self):
+        with patch("metadata.lastfm_request", side_effect=AssertionError("Last.fm called")), \
+             patch("metadata.musicbrainz_album_info", return_value={
+                 "tracks": ["One", "Two"], "durations": [60, 70],
+                 "artists": [["X"], ["X"]], "year": "2020",
+                 "cover_url": "cover", "name": "A", "artist": "X",
+             }):
             info = metadata.album_info("X", "A", "key")
         self.assertEqual(info["tracks"], ["One", "Two"])
         self.assertEqual(info["year"], "2020")
+        self.assertEqual(info["track_source"], "musicbrainz")
+
+    def test_track_info_uses_catalog_resolver_without_lastfm(self):
+        resolved = {"title": "Canonical", "artists": ["Artist"], "album": "Album"}
+        with patch("metadata.resolve_track_metadata", return_value=resolved), \
+             patch("metadata.lastfm_request", side_effect=AssertionError("Last.fm called")):
+            info = metadata.track_info("Artist", "Track", "unused")
+        self.assertEqual(info, {"title": "Canonical", "artist": "Artist", "album": "Album"})
 
     def test_musicbrainz_uses_earliest_release_year_when_detail_falls_back(self):
         search = {
@@ -106,6 +158,22 @@ class MetadataTests(unittest.TestCase):
             info = metadata.deezer_album_info("Artist", "Album")
         self.assertEqual(info["tracks"], ["One", "Two"])
         self.assertEqual(info["durations"], [60.0, 70.0])
+
+    def test_deezer_album_retries_with_simple_search(self):
+        advanced_empty = {"data": []}
+        simple_search = {
+            "data": [{"id": 42, "title": "Album", "artist": {"name": "Artist"}}],
+        }
+        detail = {
+            "release_date": "2020-01-01",
+            "tracks": {"data": [{"title": "Track", "duration": 60}]},
+        }
+        with patch(
+            "metadata._json_request", side_effect=[advanced_empty, simple_search, detail]
+        ) as request:
+            info = metadata.deezer_album_info("Artist", "Album")
+        self.assertEqual(info["tracks"], ["Track"])
+        self.assertIn("Artist+Album", request.call_args_list[1].args[0])
 
     def test_deezer_album_accepts_alias_confirmed_by_track_credit(self):
         search = {

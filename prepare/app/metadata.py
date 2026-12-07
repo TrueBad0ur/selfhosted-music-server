@@ -5,16 +5,20 @@ from __future__ import annotations
 import json
 import html
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 
 LASTFM_BASE = "https://ws.audioscrobbler.com/2.0/"
 MUSICBRAINZ_BASE = "https://musicbrainz.org/ws/2"
-USER_AGENT = "SelfhostedMusicServer/1.0"
+USER_AGENT = "SelfhostedMusicServer/1.0 (https://github.com/TrueBad0ur/selfhosted-music-server)"
 LASTFM_PLACEHOLDER = "2a96cbd8b46e442fc41c2b86b821562f"
+_MUSICBRAINZ_LOCK = threading.Lock()
+_MUSICBRAINZ_LAST_REQUEST = 0.0
 
 JUNK_ALBUM_RE = re.compile(
     r"\b(live|concert|unplugged|greatest\s*hits?|best\s*of|collection|anthology|"
@@ -230,15 +234,27 @@ def best_cover_url(images: list[dict], preferred: str | None = None) -> str:
 def _json_request(url: str, timeout: float = 15) -> dict:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     last_error = "request failed"
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read())
         except Exception as exc:
             last_error = str(exc)
-            if attempt == 0:
-                time.sleep(0.35)
+            if attempt < 2:
+                time.sleep(1.1 if url.startswith(MUSICBRAINZ_BASE) else 0.35)
     return {"error": last_error}
+
+
+def _musicbrainz_request(url: str, timeout: float = 15) -> dict:
+    """Serialize MusicBrainz calls and respect its one-request-per-second limit."""
+    global _MUSICBRAINZ_LAST_REQUEST
+    with _MUSICBRAINZ_LOCK:
+        wait = 1.05 - (time.monotonic() - _MUSICBRAINZ_LAST_REQUEST)
+        if wait > 0:
+            time.sleep(wait)
+        result = _json_request(url, timeout)
+        _MUSICBRAINZ_LAST_REQUEST = time.monotonic()
+        return result
 
 
 def _text_request(url: str, timeout: float = 15) -> str:
@@ -274,7 +290,7 @@ def _credit_matches_artist(credit: list, target: str) -> bool:
 
 def musicbrainz_album_info(artist: str, album: str) -> dict:
     query = urllib.parse.urlencode({"query": f'artist:"{artist}" AND release:"{album}"', "limit": 5, "fmt": "json"})
-    data = _json_request(f"{MUSICBRAINZ_BASE}/release?{query}")
+    data = _musicbrainz_request(f"{MUSICBRAINZ_BASE}/release?{query}")
     releases = []
     for release in data.get("releases", []):
         credit = release.get("artist-credit") or []
@@ -293,7 +309,7 @@ def musicbrainz_album_info(artist: str, album: str) -> dict:
         # artist search, then retry with `arid:`, which matches every release
         # regardless of how that specific release spells the credit.
         artist_query = urllib.parse.urlencode({"query": artist, "limit": 1, "fmt": "json"})
-        artist_data = _json_request(f"{MUSICBRAINZ_BASE}/artist?{artist_query}")
+        artist_data = _musicbrainz_request(f"{MUSICBRAINZ_BASE}/artist?{artist_query}")
         artist_candidates = artist_data.get("artists") or []
         if artist_candidates and int(artist_candidates[0].get("score") or 0) >= 90:
             artist_mbid = str(artist_candidates[0].get("id") or "")
@@ -301,7 +317,7 @@ def musicbrainz_album_info(artist: str, album: str) -> dict:
                 retry_query = urllib.parse.urlencode(
                     {"query": f'arid:{artist_mbid} AND release:"{album}"', "limit": 5, "fmt": "json"}
                 )
-                retry_data = _json_request(f"{MUSICBRAINZ_BASE}/release?{retry_query}")
+                retry_data = _musicbrainz_request(f"{MUSICBRAINZ_BASE}/release?{retry_query}")
                 for release in retry_data.get("releases", []):
                     exact_name = slug(release.get("title", "")) == slug(album)
                     release_date = str(release.get("date") or "")
@@ -319,12 +335,10 @@ def musicbrainz_album_info(artist: str, album: str) -> dict:
         "",
     )
     for _, _, release_date, release in ordered_releases:
-        time.sleep(1.05)
         params = urllib.parse.urlencode({"inc": "recordings+artist-credits", "fmt": "json"})
-        detail = _json_request(f"{MUSICBRAINZ_BASE}/release/{release['id']}?{params}")
+        detail = _musicbrainz_request(f"{MUSICBRAINZ_BASE}/release/{release['id']}?{params}")
         if detail.get("error"):
-            time.sleep(1.05)
-            detail = _json_request(f"{MUSICBRAINZ_BASE}/release/{release['id']}?{params}")
+            detail = _musicbrainz_request(f"{MUSICBRAINZ_BASE}/release/{release['id']}?{params}")
         tracks = []
         for medium_index, medium in enumerate(detail.get("media", []), 1):
             for track in medium.get("tracks", []):
@@ -351,18 +365,92 @@ def musicbrainz_album_info(artist: str, album: str) -> dict:
         titles = [title for _, _, title, _, _ in ordered]
         if titles:
             year_match = re.match(r"((?:19|20)\d{2})", earliest_date or release_date)
+            release_credit = release.get("artist-credit") or []
+            release_group = release.get("release-group") or {}
+            has_cover = bool((release.get("cover-art-archive") or {}).get("artwork"))
             return {
+                "name": release_group.get("title") or release.get("title") or album,
+                "artist": (
+                    (release_credit[0].get("artist") or {}).get("name")
+                    or release_credit[0].get("name") or artist
+                ) if release_credit else artist,
                 "tracks": titles,
                 "durations": [duration for _, _, _, duration, _ in ordered],
                 "artists": [artists for _, _, _, _, artists in ordered],
                 "year": year_match.group(1) if year_match else "",
+                "cover_url": (
+                    f"https://coverartarchive.org/release/{release['id']}/front-1200"
+                    if has_cover else ""
+                ),
             }
-    return {"tracks": [], "durations": [], "artists": [], "year": ""}
+    return {
+        "name": album, "artist": artist, "tracks": [], "durations": [],
+        "artists": [], "year": "", "cover_url": "",
+    }
 
 
-def artist_search(artist: str, api_key: str, limit: int = 12) -> list[dict]:
-    data = lastfm_request("artist.search", {"artist": artist, "limit": limit}, api_key)
-    return data.get("results", {}).get("artistmatches", {}).get("artist", [])
+def _catalog_images(url: str) -> list[dict]:
+    return [{"size": size, "#text": url} for size in ("small", "medium", "large", "extralarge")] if url else []
+
+
+def _deezer_artist_search(artist: str, limit: int = 12) -> list[dict]:
+    query = urllib.parse.urlencode({"q": artist, "limit": limit})
+    data = _json_request(f"https://api.deezer.com/search/artist?{query}")
+    return list(data.get("data") or [])
+
+
+def _musicbrainz_artist_search(artist: str, limit: int = 12) -> list[dict]:
+    query = urllib.parse.urlencode({"query": artist, "limit": limit, "fmt": "json"})
+    data = _musicbrainz_request(f"{MUSICBRAINZ_BASE}/artist?{query}")
+    return list(data.get("artists") or [])
+
+
+def artist_search(artist: str, api_key: str = "", limit: int = 12) -> list[dict]:
+    """Search free catalogs without requiring a Last.fm API subscription."""
+    merged = []
+    deezer_by_slug = {}
+    for item in _deezer_artist_search(artist, limit):
+        name = str(item.get("name") or "").strip()
+        key = slug(name)
+        if not name or not key:
+            continue
+        candidate = {
+            "name": name,
+            "listeners": int(item.get("nb_fan") or 0),
+            "image": _catalog_images(str(item.get("picture_medium") or "")),
+        }
+        current = deezer_by_slug.get(key)
+        candidate_rank = (name.casefold() == artist.casefold(), candidate["listeners"])
+        current_rank = (
+            current["name"].casefold() == artist.casefold(), current["listeners"],
+        ) if current else (False, -1)
+        if current is None or candidate_rank > current_rank:
+            deezer_by_slug[key] = candidate
+    merged = list(deezer_by_slug.values())
+    merged.sort(
+        key=lambda item: (
+            slug(item["name"]) == slug(artist),
+            item["name"].casefold() == artist.casefold(),
+            item["listeners"],
+        ),
+        reverse=True,
+    )
+    if merged:
+        return merged[:limit]
+    seen = set()
+    for item in _musicbrainz_artist_search(artist, limit):
+        name = str(item.get("name") or "").strip()
+        key = slug(name)
+        if not name or not key or key in seen:
+            continue
+        seen.add(key)
+        merged.append({
+            "name": name, "listeners": 0, "image": [],
+            "mbid": str(item.get("id") or ""),
+        })
+        if len(merged) >= limit:
+            break
+    return merged[:limit]
 
 
 _DEEZER_NO_PICTURE_HASH = "d41d8cd98f00b204e9800998ecf8427e"  # md5("") - Deezer's "no photo" placeholder
@@ -389,21 +477,27 @@ def deezer_artist_image(artist: str) -> str:
     return best.get("picture_medium") or ""
 
 
-def artist_top_tracks(artist: str, api_key: str, limit: int = 20) -> list[str]:
-    """Return the artist's top tracks by playcount, for use as a stand-in tracklist
-    when an informal "best of"/"Сборник"-style album has no real catalog release.
-
-    Last.fm's per-user scrobble tagging means the same song often shows up several
-    times under near-identical spellings (e.g. "Я Это Ты", "Я - Это Ты", "Ты это я")
-    - fetch extra and dedupe by slug so the compilation doesn't repeat one song
-    under multiple names while missing others.
-    """
-    data = lastfm_request(
-        "artist.getTopTracks", {"artist": artist, "limit": limit * 3, "autocorrect": "1"}, api_key
+def _best_deezer_artist_match(matches: list[dict], artist: str) -> dict | None:
+    candidates = [item for item in matches if slug(item.get("name", "")) == slug(artist)]
+    return max(
+        candidates,
+        key=lambda item: (
+            str(item.get("name") or "").casefold() == artist.casefold(),
+            int(item.get("nb_fan") or 0),
+        ),
+        default=None,
     )
-    tracks = data.get("toptracks", {}).get("track", [])
-    if isinstance(tracks, dict):
-        tracks = [tracks]
+
+
+def artist_top_tracks(artist: str, api_key: str, limit: int = 20) -> list[str]:
+    """Return Deezer's ranked tracks for compilation-style local albums."""
+    matches = _deezer_artist_search(artist, 10)
+    exact = _best_deezer_artist_match(matches, artist)
+    if not exact or not exact.get("id"):
+        return []
+    query = urllib.parse.urlencode({"limit": min(limit * 3, 100)})
+    data = _json_request(f"https://api.deezer.com/artist/{exact['id']}/top?{query}")
+    tracks = data.get("data") or []
     trailing_bracket_re = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$")
     seen = set()
     result = []
@@ -427,27 +521,111 @@ def artist_top_tracks(artist: str, api_key: str, limit: int = 20) -> list[str]:
     return result
 
 
-def artist_album_entries(artist: str, api_key: str, limit: int = 50) -> list[dict]:
-    data = lastfm_request(
-        "artist.getTopAlbums", {"artist": artist, "limit": limit, "autocorrect": "1"}, api_key
+def _deezer_artist_albums(artist: str, limit: int = 200) -> list[dict]:
+    matches = _deezer_artist_search(artist, 10)
+    exact = _best_deezer_artist_match(matches, artist)
+    if not exact or not exact.get("id"):
+        return []
+    url = "https://api.deezer.com/artist/{}/albums?{}".format(
+        exact["id"], urllib.parse.urlencode({"limit": min(limit, 100)}),
     )
+    albums = []
+    visited = set()
+    while url and url not in visited and len(albums) < limit:
+        visited.add(url)
+        page = _json_request(url)
+        albums.extend(page.get("data") or [])
+        url = page.get("next")
+    return albums[:limit]
+
+
+@lru_cache(maxsize=256)
+def _musicbrainz_artist_release_groups(artist: str, limit: int = 200) -> list[dict]:
+    candidates = _musicbrainz_artist_search(artist, 5)
+    exact = next(
+        (item for item in candidates if slug(item.get("name", "")) == slug(artist)),
+        candidates[0] if candidates and int(candidates[0].get("score") or 0) >= 90 else None,
+    )
+    if not exact or not exact.get("id"):
+        return []
+    groups = []
+    for offset in range(0, limit, 100):
+        query = urllib.parse.urlencode({
+            "artist": exact["id"], "limit": min(100, limit - offset),
+            "offset": offset, "fmt": "json",
+        })
+        data = _musicbrainz_request(f"{MUSICBRAINZ_BASE}/release-group?{query}")
+        page = list(data.get("release-groups") or [])
+        groups.extend(page)
+        if len(page) < min(100, limit - offset):
+            break
+    return groups
+
+
+def artist_album_entries(artist: str, api_key: str = "", limit: int = 50) -> list[dict]:
+    """Return a ranked Deezer catalog completed with canonical MusicBrainz releases."""
     entries = []
-    for album in data.get("topalbums", {}).get("album", []):
-        name = album.get("name", "")
-        if not name or name == "[unknown]":
+    by_slug = {}
+    for album in _deezer_artist_albums(artist, limit):
+        name = str(album.get("title") or "").strip()
+        key = slug(name)
+        if not name or not key or key in by_slug:
             continue
-        try:
-            playcount = int(album.get("playcount", 0))
-        except (TypeError, ValueError):
-            playcount = 0
-        entries.append({"name": name, "playcount": playcount, "images": album.get("image", [])})
-    return entries
+        record_type = str(album.get("record_type") or "").upper()
+        album_type = "EP" if record_type == "EP" else record_type.title()
+        entry = {
+            "name": name,
+            "playcount": int(album.get("fans") or 0),
+            "images": _catalog_images(str(album.get("cover_medium") or album.get("cover_big") or "")),
+            "type": album_type,
+            "year": str(album.get("release_date") or "")[:4],
+        }
+        by_slug[key] = entry
+        entries.append(entry)
+
+    ignored_secondary = {"Compilation", "Live", "Remix", "DJ-mix", "Mixtape", "Soundtrack"}
+    for group in _musicbrainz_artist_release_groups(artist, limit):
+        secondary = set(group.get("secondary-types") or [])
+        if secondary & ignored_secondary:
+            continue
+        name = str(group.get("title") or "").strip()
+        key = slug(name)
+        if not name or not key:
+            continue
+        if key in by_slug:
+            canonical_year = str(group.get("first-release-date") or "")[:4]
+            if canonical_year:
+                by_slug[key]["year"] = canonical_year
+            continue
+        group_id = str(group.get("id") or "")
+        entry = {
+            "name": name,
+            "playcount": 0,
+            "images": _catalog_images(
+                f"https://coverartarchive.org/release-group/{group_id}/front-250"
+                if group_id else ""
+            ),
+            "type": str(group.get("primary-type") or ""),
+            "year": str(group.get("first-release-date") or "")[:4],
+        }
+        by_slug[key] = entry
+        entries.append(entry)
+    entries.sort(
+        key=lambda item: (int(item.get("playcount") or 0), str(item.get("year") or "")),
+        reverse=True,
+    )
+    return entries[:limit]
 
 
 def popular_album_entries(artist: str, api_key: str, studio_limit: int = 15) -> tuple[list[dict], list[dict]]:
     entries = artist_album_entries(artist, api_key)
     if not entries:
         return [], []
+    entries = sorted(
+        entries,
+        key=lambda item: (int(item.get("playcount") or 0), str(item.get("year") or "")),
+        reverse=True,
+    )
     top_playcount = max(item["playcount"] for item in entries)
     relative_threshold = int(top_playcount * 0.05)
     # The 500-play floor filters noise for well-known artists (garbage entries hiding
@@ -456,8 +634,13 @@ def popular_album_entries(artist: str, api_key: str, studio_limit: int = 15) -> 
     # every album, including the top one. Only apply the floor once it's reachable.
     threshold = max(500, relative_threshold) if top_playcount >= 500 else relative_threshold
     filtered = [item for item in entries if item["playcount"] >= threshold and not JUNK_ALBUM_RE.search(item["name"])]
-    studios = [item for item in filtered if not SINGLE_EP_RE.search(item["name"])][:studio_limit]
-    singles = [item for item in filtered if SINGLE_EP_RE.search(item["name"])]
+    def is_single_or_ep(item: dict) -> bool:
+        return str(item.get("type") or "").casefold() in {"single", "ep"} or bool(
+            SINGLE_EP_RE.search(item["name"])
+        )
+
+    studios = [item for item in filtered if not is_single_or_ep(item)][:studio_limit]
+    singles = [item for item in filtered if is_single_or_ep(item)]
     return studios, singles
 
 
@@ -503,51 +686,21 @@ def _lastfm_track_artists(album: dict, fallback: str) -> list[list[str]]:
 
 
 def album_info(artist: str, album: str, api_key: str, delay: float = 0) -> dict:
-    data = lastfm_request("album.getInfo", {"artist": artist, "album": album, "autocorrect": "1"}, api_key)
+    mb_info = musicbrainz_album_info(artist, album)
     if delay:
         time.sleep(delay)
-    info = data.get("album", {})
-    tracks = _tracks_from_album(info)
-    track_artists = _lastfm_track_artists(info, artist)
-    cover_url = best_cover_url(info.get("image", []))
-
-    if not tracks or not cover_url:
-        search = lastfm_request("album.search", {"album": album, "limit": 10}, api_key)
-        for candidate in search.get("results", {}).get("albummatches", {}).get("album", []):
-            if slug(candidate.get("artist", "")) != slug(artist):
-                continue
-            cover_url = cover_url or best_cover_url(candidate.get("image", []))
-            if not tracks and candidate.get("name") != album:
-                alternate = lastfm_request(
-                    "album.getInfo", {"artist": artist, "album": candidate.get("name", ""), "autocorrect": "1"}, api_key
-                ).get("album", {})
-                tracks = _tracks_from_album(alternate)
-                track_artists = _lastfm_track_artists(alternate, artist)
-            if tracks and cover_url:
-                break
-
-    canonical_artist = info.get("artist")
-    if isinstance(canonical_artist, dict):
-        canonical_artist = canonical_artist.get("name")
-    published = info.get("wiki", {}).get("published", "") or ""
-    year_match = re.search(r"\b(?:19|20)\d{2}\b", published)
-    canonical_name = info.get("name") or album
-    mb_info = musicbrainz_album_info(artist, canonical_name)
-    selected_tracks = tracks or mb_info["tracks"]
+    tracks = mb_info.get("tracks") or []
     return {
-        "name": canonical_name,
-        "artist": canonical_artist or artist,
-        "year": mb_info["year"] or (year_match.group() if year_match else ""),
-        "tracks": selected_tracks,
-        "track_source": "lastfm" if tracks else "musicbrainz",
-        "catalogs": {"lastfm": tracks, "musicbrainz": mb_info["tracks"]},
-        "catalog_durations": {"lastfm": [], "musicbrainz": mb_info["durations"]},
-        "catalog_artists": {
-            "lastfm": track_artists,
-            "musicbrainz": mb_info.get("artists", []),
-        },
-        "cover_url": cover_url,
-        "error": data.get("error"),
+        "name": mb_info.get("name") or album,
+        "artist": mb_info.get("artist") or artist,
+        "year": mb_info.get("year") or "",
+        "tracks": tracks,
+        "track_source": "musicbrainz",
+        "catalogs": {"musicbrainz": tracks},
+        "catalog_durations": {"musicbrainz": mb_info.get("durations") or []},
+        "catalog_artists": {"musicbrainz": mb_info.get("artists") or []},
+        "cover_url": mb_info.get("cover_url") or "",
+        "error": None if tracks else "no MusicBrainz track listing",
     }
 
 
@@ -591,6 +744,9 @@ def itunes_album_info(artist: str, album: str) -> dict:
 def deezer_album_info(artist: str, album: str) -> dict:
     query = urllib.parse.urlencode({"q": f'artist:"{artist}" album:"{album}"', "limit": 25})
     search = _json_request(f"https://api.deezer.com/search/album?{query}")
+    if not search.get("data"):
+        simple_query = urllib.parse.urlencode({"q": f"{artist} {album}", "limit": 25})
+        search = _json_request(f"https://api.deezer.com/search/album?{simple_query}")
     candidates = [
         item for item in search.get("data", [])
         if slug(item.get("title", "")) == slug(album)
@@ -933,19 +1089,13 @@ def verified_album_info(
 
 
 def track_info(artist: str, title: str, api_key: str, delay: float = 0) -> dict:
-    data = lastfm_request(
-        "track.getInfo", {"artist": artist, "track": title, "autocorrect": "1"}, api_key
-    )
+    resolved = resolve_track_metadata([artist], title)
     if delay:
         time.sleep(delay)
-    track = data.get("track", {})
-    track_artist = track.get("artist", {})
-    if isinstance(track_artist, dict):
-        track_artist = track_artist.get("name")
     return {
-        "title": track.get("name") or title,
-        "artist": track_artist or artist,
-        "album": track.get("album", {}).get("title"),
+        "title": resolved.get("title") or title,
+        "artist": (resolved.get("artists") or [artist])[0],
+        "album": resolved.get("album"),
     }
 
 
@@ -1033,7 +1183,7 @@ def _musicbrainz_track_candidates(artists: list[str], title: str) -> list[dict]:
         "query": f'artist:"{artists[0]}" AND recording:"{title}"',
         "limit": 25, "fmt": "json",
     })
-    data = _json_request(f"{MUSICBRAINZ_BASE}/recording?{query}")
+    data = _musicbrainz_request(f"{MUSICBRAINZ_BASE}/recording?{query}")
     result = []
     for item in data.get("recordings", []):
         credits = [

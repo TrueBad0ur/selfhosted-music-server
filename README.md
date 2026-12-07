@@ -204,7 +204,7 @@ configured in the app. See that repo's `BUILDING.md` for how to build and sign i
 A small Flask app (`application/web/web.py` + `static/index.html`) served at `/tools/`, behind
 the same Google SSO as the rest of the stack. Tabs:
 
-- **Search** — search an artist, browse their popular albums (Last.fm), download any of them.
+- **Search** — search an artist, browse their popular albums (MusicBrainz + Deezer), download any of them.
 - **Library** — browse what's already on disk; per-album "check missing" against the catalog and
   fill in gaps.
 - **Downloads** — live log of running/finished download jobs.
@@ -251,9 +251,9 @@ Checks and fixes common metadata issues before adding tracks to Navidrome.
 | Junk ID3 frames (COMM spam, USLT embedded lyrics, TPOS disc number) | Deletes frames |
 | Variant filenames (duplicate with `(1)` suffix etc.) | Flags for manual review |
 | Duplicate tracks in album (same title slug, different file) | Keeps better quality (format → bitrate), deletes worse |
-| Wrong track numbers (validated against Last.fm tracklist) | Renumbers from Last.fm order |
-| Missing tracks (in Last.fm tracklist but not on disk) | Downloads automatically on `--fix` |
-| Bonus/live/remix tracks missing from Last.fm | Flagged as `[MISSING/BONUS]`, not downloaded |
+| Wrong track numbers (validated against catalog tracklists) | Renumbers from catalog order |
+| Missing tracks (in catalog tracklist but not on disk) | Downloads automatically on `--fix` |
+| Bonus/live/remix tracks missing from catalogs | Flagged as `[MISSING/BONUS]`, not downloaded |
 
 > **USLT** (embedded lyrics) always indicates a lyric-video yt-dlp download — verify the audio content.
 
@@ -277,7 +277,7 @@ cd prepare && docker compose build && docker compose run --rm prepare /music
 
 ### Missing track download
 
-When `--fix` is passed and Last.fm reports a missing track, the script downloads it automatically after scanning all albums:
+When `--fix` is passed and the metadata catalogs report a missing track, the script downloads it automatically after scanning all albums:
 
 ```
 [DOWNLOAD] Downloading 2 missing track(s)...
@@ -310,7 +310,7 @@ Place a `.skip` file inside an album folder to exclude it from track-number chec
 touch "/music/Artist/Album/.skip"
 ```
 
-Useful when the local files intentionally diverge from the Last.fm tracklist (e.g. manually curated version, local recordings).
+Useful when the local files intentionally diverge from catalog tracklists (e.g. manually curated version, local recordings).
 
 ### Keeping remix tracks
 
@@ -352,7 +352,7 @@ Tracks in playlist folders get `album` forced to the folder name to avoid pollut
 
 ## Downloading Music — download_music.py
 
-Downloads tracks from YouTube via [yt-dlp](https://github.com/yt-dlp/yt-dlp), using [Last.fm](https://www.last.fm/api) for the official track listing.
+Downloads tracks from YouTube via [yt-dlp](https://github.com/yt-dlp/yt-dlp), using MusicBrainz, Deezer, iTunes, and 4words for metadata and track listings.
 
 ### Prerequisites
 
@@ -373,19 +373,11 @@ cd prepare/download_music
 cp .env.example .env
 ```
 
-`.env`:
-```env
-MUSIC_DIR=/path/to/your/music
-LASTFM_KEY=your_lastfm_api_key
-```
-
-Get a free Last.fm API key at: https://www.last.fm/api/account/create
+No metadata API key is required. MusicBrainz and Cover Art Archive are the canonical sources; Deezer, iTunes, and 4words provide ranking and independent verification.
 
 ### Usage
 
 ```bash
-export LASTFM_KEY=your_key   # or pass --lastfm-key each time
-
 # List all albums for an artist
 python3 download_music.py --artist "Rammstein" --list-albums
 
@@ -410,7 +402,7 @@ python3 download_music.py --album "Rammstein" "Mutter" --out /music --catalog-so
 
 ### How it works
 
-1. Tracklist is verified against multiple catalogs (Last.fm, MusicBrainz, Deezer, iTunes) and requires either agreement between two of them or an explicit `--catalog-source` pick — avoids publishing a wrong/incomplete tracklist from a single bad source.
+1. Tracklist is verified against multiple catalogs (MusicBrainz, Deezer, iTunes, 4words) and requires either agreement between two of them or an explicit `--catalog-source` pick — avoids publishing a wrong/incomplete tracklist from a single bad source.
 2. Compares against files already in `--dest` using slug-normalized matching (ignores case, punctuation, spaces, transliteration) — existing tracks are skipped.
 3. For each missing track: searches YouTube (+YouTube Music, SoundCloud, Zaycev, Pesni.me), scores candidates on title/artist/duration match, downloads the best one as MP3 via yt-dlp/ffmpeg. Cyrillic and Japanese katakana titles are transliterated to romaji for matching against romanized upload titles; kanji titles fall back to duration + the artist's own YouTube "Topic" channel.
 4. All tracks stage into a hidden temp folder first — the whole album is only moved into place once **every** track succeeds (pass `--allow-partial` to publish whatever did succeed instead). A lock file prevents two concurrent runs (a web click + a manual CLI run) from both redownloading the same album.
@@ -443,7 +435,7 @@ music/
 
 ### Skip logic
 
-A track is skipped if a file whose name (after stripping the `Artist - ` prefix) slug-matches the Last.fm track title. This means `Rammstein - Du Hast.mp3` and `rammstein - du hast.flac` are both treated as present — the script won't re-download.
+A track is skipped if a file whose name (after stripping the `Artist - ` prefix) slug-matches the catalog track title. This means `Rammstein - Du Hast.mp3` and `rammstein - du hast.flac` are both treated as present — the script won't re-download.
 
 ### Known limitations
 
@@ -604,4 +596,3 @@ Requires AVX2. In Proxmox: VM → Hardware → Processors → CPU type: `host`.
 | `CLAP_ENABLED` | Text search, requires AVX2 (default: `true`) |
 | `LASTFM_APIKEY` | Last.fm API key (Navidrome integration) |
 | `LASTFM_SECRET` | Last.fm API secret (Navidrome integration) |
-| `LASTFM_KEY` | Last.fm API key (download_music.py) |

@@ -370,13 +370,19 @@ def search_artists_route():
     if len(query) < 2:
         return jsonify([])
     artists = artist_search(query, LASTFM_KEY)
+    images = [best_cover_url(artist.get("image", []), "medium") for artist in artists]
+    missing = [index for index, image in enumerate(images) if not image]
     with ThreadPoolExecutor(max_workers=6) as pool:
-        deezer_images = list(pool.map(lambda a: deezer_artist_image(a.get("name", "")), artists))
+        fallbacks = list(pool.map(
+            lambda index: deezer_artist_image(artists[index].get("name", "")), missing,
+        ))
+    for index, image in zip(missing, fallbacks):
+        images[index] = image
     return jsonify([
         {
             "name": artist.get("name", ""),
             "listeners": int(artist.get("listeners", 0) or 0),
-            "image": deezer_images[i] or best_cover_url(artist.get("image", []), "medium"),
+            "image": images[i],
         }
         for i, artist in enumerate(artists)
     ])
@@ -390,7 +396,7 @@ def artist_albums(artist: str):
         slug(path.name) for path in artist_dir.iterdir() if path.is_dir()
     } if artist_dir else set()
 
-    # Same "popular" cutoff used when downloading (popular_album_entries), so the
+    # Same popularity cutoff used when downloading (popular_album_entries), so the
     # default view matches what --all-albums would fetch - but here we still return
     # everything else too, just flagged, so the UI can reveal the long tail on demand
     # instead of it silently vanishing.
@@ -403,7 +409,10 @@ def artist_albums(artist: str):
     studio_count = 0
     result = []
     for item in filtered:
-        is_single = bool(SINGLE_EP_RE.search(item["name"]))
+        is_single = (
+            str(item.get("type") or "").casefold() in {"single", "ep"}
+            or bool(SINGLE_EP_RE.search(item["name"]))
+        )
         popular = item["playcount"] >= threshold and (is_single or studio_count < 15)
         if popular and not is_single:
             studio_count += 1
@@ -411,6 +420,8 @@ def artist_albums(artist: str):
             "name": item["name"],
             "playcount": item["playcount"],
             "image": best_cover_url(item["images"], "medium"),
+            "type": item.get("type", ""),
+            "year": item.get("year", ""),
             "on_disk": slug(item["name"]) in existing,
             "popular": popular,
         })

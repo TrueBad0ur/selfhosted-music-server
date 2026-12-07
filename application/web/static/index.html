@@ -213,7 +213,7 @@ input[type=text]::placeholder { color: #6a6a6a; }
 <!-- SEARCH -->
 <div id="tab-search" class="tab active">
   <div class="row">
-    <input id="q" type="text" placeholder="Search artist on Last.fm…" onkeydown="if(event.key==='Enter')doSearch()">
+    <input id="q" type="text" placeholder="Search artist…" onkeydown="if(event.key==='Enter')doSearch()">
     <button class="btn" onclick="doSearch()">Search</button>
   </div>
   <div class="st" id="st-search"></div>
@@ -526,7 +526,7 @@ function appendAlbumItems(artist, albums) {
         <img class="alb-thumb" src="${esc(a.image)}" onerror="this.style.display='none'" alt="">
         <div class="alb-info">
           <div class="alb-name">${esc(a.name)}</div>
-          <div class="alb-pc">${Number(a.playcount).toLocaleString()} plays</div>
+          <div class="alb-pc">${a.playcount ? Number(a.playcount).toLocaleString()+' fans' : esc([a.year,a.type].filter(Boolean).join(' · ') || 'catalog')}</div>
         </div>
         ${a.on_disk ? '<span class="disk-ok">✓</span>' : ''}
         <label class="partial-toggle" title="Publish even if some tracks fail to download" onclick="event.stopPropagation()">
@@ -568,7 +568,7 @@ async function toggleAlbum(key) {
   if (!st.tracksLoaded) {
     tracks.innerHTML=`<div class="tracks-loading"><div class="spinner"></div>Loading tracks…</div>`;
     // If it's already on disk, show the fast local listing immediately instead of
-    // blocking the whole panel open on a Last.fm/MusicBrainz/Deezer/iTunes round
+    // blocking the whole panel open on a MusicBrainz/Deezer/iTunes round
     // trip - then still fetch the catalog version in the background and swap it
     // in once ready, since that's what adds missing-track detection + download
     // buttons (which a from-disk-only listing can't know about).
@@ -590,7 +590,7 @@ async function toggleAlbum(key) {
       renderTracks(artist, album, key, data);
     } catch(e) {
       clearTimeout(timer);
-      const msg = e.name==='AbortError' ? 'Timeout — Last.fm too slow' : `Error: ${e.message}`;
+      const msg = e.name==='AbortError' ? 'Timeout — metadata catalogs are slow' : `Error: ${e.message}`;
       tracks.innerHTML=`<div class="tracks-loading" style="color:var(--error)">${esc(msg)}
         <button class="btn xs secondary" style="margin-left:8px" onclick="_albumState['${key}'].tracksLoaded=false;toggleAlbum('${key}')">Retry</button></div>`;
     }
@@ -601,7 +601,7 @@ const _trackMeta = {};
 function renderTracks(artist, album, key, trackList) {
   const el = document.getElementById('atracks-'+key);
   if (!el) return;
-  if (!trackList.length) { el.innerHTML=`<div class="tracks-loading" style="color:var(--muted)">No track listing on Last.fm</div>`; return; }
+  if (!trackList.length) { el.innerHTML=`<div class="tracks-loading" style="color:var(--muted)">No catalog track listing</div>`; return; }
   const tracks = el;
   tracks.innerHTML = trackList.map((t, i) => {
     const tkey = key+'_t'+i;
@@ -1052,7 +1052,7 @@ async function toggleLibAlbum(akey, meta) {
   _libAlbLoaded[akey] = true;
   tracks.innerHTML=`<div class="tracks-loading"><div class="spinner"></div>Loading…</div>`;
   try{
-    // Local filesystem listing only - fast, no Last.fm/MusicBrainz/Deezer/iTunes
+    // Local filesystem listing only - fast, no MusicBrainz/Deezer/iTunes
     // round-trip. Missing-track detection is what the "?" button
     // (checkAlbumMissing) is for, not a plain row expand.
     const data = await requestLocalAlbumTracks(artist, album);

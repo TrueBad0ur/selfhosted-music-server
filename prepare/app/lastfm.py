@@ -1,42 +1,41 @@
 import re as _re
 from difflib import SequenceMatcher
 
-from metadata import artist_album_entries, lastfm_request, popular_album_entries
+from metadata import (
+    artist_album_entries,
+    deezer_album_info,
+    itunes_album_info,
+    musicbrainz_album_info,
+    popular_album_entries,
+    track_info,
+)
 
 
 def _title_slug(stem: str) -> str:
-    """Normalise a filename stem to a comparable slug for Last.fm matching."""
+    """Normalise a filename stem to a comparable catalog slug."""
     value = stem.split(" - ", 1)[1] if " - " in stem else stem
     value = _re.sub(r"^\d+[\s.\-]+", "", value)
     return _re.sub(r"[^\w]", "", value.casefold())
 
 
 def _lastfm_track_name(artist: str, track: str, api_key: str) -> str | None:
-    """Return the corrected track name from Last.fm, or None on failure."""
-    data = lastfm_request(
-        "track.getInfo",
-        {"artist": artist, "track": track, "autocorrect": "1"},
-        api_key,
-    )
-    return data.get("track", {}).get("name") or None
+    """Return a catalog-corrected track name, or None on failure."""
+    info = track_info(artist, track, api_key)
+    canonical = info.get("title") or ""
+    return canonical if canonical and canonical != track else None
 
 
 def _lastfm_tracklist(artist: str, album: str, api_key: str) -> dict[str, tuple[int, str]]:
-    """Return {title_slug: (rank, original_name)} from Last.fm."""
-    data = lastfm_request(
-        "album.getInfo",
-        {"artist": artist, "album": album, "autocorrect": "1"},
-        api_key,
-    )
-    tracks = data.get("album", {}).get("tracks", {}).get("track", [])
-    if isinstance(tracks, dict):
-        tracks = [tracks]
+    """Return {title_slug: (rank, original_name)} from a free catalog."""
+    tracks = musicbrainz_album_info(artist, album).get("tracks") or []
+    if not tracks:
+        tracks = deezer_album_info(artist, album).get("tracks") or []
+    if not tracks:
+        tracks = itunes_album_info(artist, album).get("tracks") or []
     result = {}
-    for fallback_rank, track in enumerate(tracks, 1):
-        name = track.get("name", "")
-        rank = track.get("@attr", {}).get("rank", fallback_rank)
-        if name and str(rank).isdigit():
-            result[_re.sub(r"[^\w]", "", name.casefold())] = (int(rank), name)
+    for rank, name in enumerate(tracks, 1):
+        if name:
+            result[_re.sub(r"[^\w]", "", name.casefold())] = (rank, name)
     return result
 
 
