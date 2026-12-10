@@ -301,14 +301,9 @@ def check_artists(tags: dict) -> list:
         parts = [p.strip() for p in artist.split(";") if p.strip() and _is_name_fragment(p)]
         if len(parts) > 1:
             return _split_and_expand(parts)
-    if "/" in artist:
-        parts = [p.strip() for p in artist.split("/") if p.strip() and _is_name_fragment(p)]
-        if len(parts) > 1:
-            return _split_and_expand(parts)
-    if "," in artist:
-        parts = [p.strip() for p in artist.split(",") if p.strip() and _is_name_fragment(p)]
-        if len(parts) > 1:
-            return _split_and_expand(parts)
+    # Commas and slashes are legitimate parts of artist names ("Earth, Wind &
+    # Fire", "AC/DC") and must not be treated as separators. Only ";" is the
+    # canonical multi-value separator.
     no_parens = _re.sub(r"\([^)]*\)", "", artist)
     m = _re.search(r"\s+(?:feat\.?|ft\.?)\s+", no_parens, _re.IGNORECASE)
     if m:

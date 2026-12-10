@@ -24,7 +24,6 @@ class WebApiTests(unittest.TestCase):
             "PREPARE_APP": str(ROOT / "prepare" / "app"),
             "WEB_USERNAME": "",
             "WEB_PASSWORD": "",
-            "LASTFM_KEY": "test",
         })
         (root / "music").mkdir()
         (root / "incoming").mkdir()
@@ -39,16 +38,11 @@ class WebApiTests(unittest.TestCase):
         cls.web._analysis_executor.shutdown(wait=True)
         cls.temp.cleanup()
 
-    def test_health(self):
-        response = self.client.get("/tools/api/health")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json()["status"], "ok")
-
     def test_download_validates_payload(self):
         self.assertEqual(self.client.post("/tools/api/download", json={}).status_code, 400)
         resolved = {
             "tracks": ["One"], "error": None, "selection_required": False,
-            "selected_source": "lastfm",
+            "selected_source": "musicbrainz",
         }
         with patch.object(self.web, "verified_album_info", return_value=resolved),              patch.object(self.web, "_submit", return_value="job") as submit:
             response = self.client.post(
@@ -57,7 +51,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["job_id"], "job")
         submit.assert_called_once_with(
-            "A — B", self.web._run_download, "A", "B", "lastfm", False, False
+            "A — B", self.web._run_download, "A", "B", "musicbrainz", False, False
         )
 
     def test_download_returns_catalog_choices_and_accepts_selection(self):
@@ -65,7 +59,7 @@ class WebApiTests(unittest.TestCase):
             "tracks": [], "error": "catalog selection required",
             "selection_required": True,
             "catalog_choices": {
-                "lastfm": ["One", "Two"],
+                "musicbrainz": ["One", "Two"],
                 "deezer": ["First", "Second", "Third"],
             },
         }
@@ -92,12 +86,11 @@ class WebApiTests(unittest.TestCase):
             "A — B", self.web._run_download, "A", "B", "deezer", False, False
         )
 
-    def test_download_worker_keeps_key_out_of_arguments(self):
+    def test_download_worker_has_no_catalog_key_argument(self):
         with patch.object(self.web, "_run_command") as runner:
             self.web._run_download("job", "Artist", "Album")
         command = runner.call_args.args[1]
-        self.assertNotIn("--lastfm-key", command)
-        self.assertNotIn(self.web.LASTFM_KEY, command)
+        self.assertIn("--album", command)
 
     def test_failed_mutation_does_not_trigger_rescan(self):
         process = MagicMock()
@@ -201,6 +194,8 @@ class WebApiTests(unittest.TestCase):
             "sine=frequency=440:duration=0.05", "-q:a", "9", str(path),
         ], check=True)
 
+        cover = album / "cover.jpg"
+        cover.write_bytes(b"image")
         with patch.object(self.web, "trigger_navidrome_rescan", return_value=(True, "ok")):
             response = self.client.post(
                 "/tools/api/library/delete-album",
@@ -209,7 +204,19 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["deleted_files"], 1)
         self.assertTrue(album.is_dir())
-        self.assertEqual(list(album.iterdir()), [])
+        self.assertEqual(list(album.iterdir()), [cover])
+
+    def test_delete_album_rejects_path_outside_music(self):
+        outside = self.web.MUSIC_DIR.parent / "outside"
+        outside.mkdir()
+        victim = outside / "keep.txt"
+        victim.write_text("keep")
+        response = self.client.post(
+            "/tools/api/library/delete-album",
+            json={"artist": str(outside), "album": "."},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(victim.exists())
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ from pathlib import Path
 from album import AlbumMergeError, scan_album_years, scan_dirs, scan_nested_track_dirs
 from common import AUDIO_EXTENSIONS, KEEP_REMIXES_MARKER, is_excluded, scan_stale_staging_dirs
 from intake import list_incoming, publish_incoming
-from lastfm import _lastfm_artist_albums, _lastfm_artist_popular_albums
+from catalog import artist_albums, artist_popular_albums
 from metadata import find_named_dir, slug
 from process_file import process_file, scan_filename_prefixes
 from runtime import dedupe_navidrome_media_files, find_duplicate_navidrome_tracks, trigger_navidrome_rescan
@@ -66,7 +66,7 @@ def scan(root: Path, fix: bool, check_enc: bool, check_art: bool, check_alb: boo
     return found
 
 
-def run_full_cleanup(root: Path, fix: bool, lastfm_key: str) -> None:
+def run_full_cleanup(root: Path, fix: bool) -> None:
     """Run structural, per-file, then collection-wide cleanup in dependency order."""
     count = scan_stale_staging_dirs(root, fix)
     if count:
@@ -81,7 +81,7 @@ def run_full_cleanup(root: Path, fix: bool, lastfm_key: str) -> None:
         print(f"\nDirectories: {count} {'renamed' if fix else 'to rename'}")
 
     # Resolve provisional Singles paths before deriving album tags from paths.
-    scan_singles(root, fix, lastfm_key)
+    scan_singles(root, fix)
 
     count = scan_filename_prefixes(root, fix)
     if count:
@@ -116,7 +116,7 @@ def run_full_cleanup(root: Path, fix: bool, lastfm_key: str) -> None:
         print(f"\nYear mismatches: {count} album(s) {'fixed' if fix else 'found'}")
     scan_duplicates(root, fix)
     scan_variants(root, fix)
-    scan_track_numbers(root, fix, lastfm_key)
+    scan_track_numbers(root, fix)
 
     # Fixed directly via NAVIDROME_DB_PATH when mounted (SQLite's own locking
     # makes this safe without stopping the service); otherwise a read-only
@@ -142,13 +142,12 @@ def run_full_cleanup(root: Path, fix: bool, lastfm_key: str) -> None:
             )
 
 
-def _run_downloader(root: Path, artist: str, album: str, key: str) -> bool:
+def _run_downloader(root: Path, artist: str, album: str) -> bool:
     result = subprocess.run([
         sys.executable,
         str(APP_DIR / "download_music.py"),
         "--album", artist, album,
         "--out", str(root),
-        "--lastfm-key", key,
     ])
     return result.returncode == 0
 
@@ -172,7 +171,7 @@ def _download_command(args, root: Path) -> int:
     artist = args.download_album[0]
     failures = []
     if args.all_albums:
-        studios, singles = _lastfm_artist_popular_albums(artist, args.lastfm_key)
+        studios, singles = artist_popular_albums(artist)
         if not studios and not singles:
             print(f"No popular albums found for '{artist}'")
             return 1
@@ -189,7 +188,7 @@ def _download_command(args, root: Path) -> int:
         )
     else:
         if len(args.download_album) < 2:
-            albums = _lastfm_artist_albums(artist, args.lastfm_key)
+            albums = artist_albums(artist)
             if not albums:
                 print(f"No albums found for '{artist}'")
                 return 1
@@ -201,7 +200,7 @@ def _download_command(args, root: Path) -> int:
     successes = 0
     for album in albums:
         print(f"\n→ Downloading: {artist} — {album}")
-        if not _run_downloader(root, artist, album, args.lastfm_key):
+        if not _run_downloader(root, artist, album):
             failures.append(album)
         else:
             successes += 1
@@ -269,10 +268,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="unmark 'path' (an album directory) so cleanup goes back to always "
              "dropping its remix tracks",
     )
-    parser.add_argument(
-        "--lastfm-key",
-        default=os.environ.get("LASTFM_KEY") or os.environ.get("LASTFM_APIKEY", ""),
-    )
     parser.add_argument("--download-album", nargs="+", metavar="ARG")
     parser.add_argument("--all-albums", action="store_true")
     parser.add_argument("--list-albums", metavar="ARTIST")
@@ -303,7 +298,7 @@ def main() -> int:
     if args.ingest:
         return _intake_command(args, root)
     if args.list_albums:
-        albums = _lastfm_artist_albums(args.list_albums, args.lastfm_key)
+        albums = artist_albums(args.list_albums)
         for index, album in enumerate(albums, 1):
             print(f"  {index:>3}. {album}")
         return 0 if albums else 1
@@ -327,18 +322,18 @@ def main() -> int:
         process_file(root, args.fix, check_enc, check_art, check_alb)
     elif run_all:
         try:
-            run_full_cleanup(root, args.fix, args.lastfm_key)
+            run_full_cleanup(root, args.fix)
         except AlbumMergeError as exc:
             print(f"\nERROR: {exc}")
             return 1
     elif args.singles_only:
-        scan_singles(root, args.fix, args.lastfm_key)
+        scan_singles(root, args.fix)
     elif args.variants_only:
         scan_variants(root, args.fix)
     elif args.formats_only:
         scan_mixed_formats(root, args.fix)
     elif args.tracknums_only:
-        scan_track_numbers(root, args.fix, args.lastfm_key)
+        scan_track_numbers(root, args.fix)
     else:
         try:
             scan(root, args.fix, check_enc, check_art, check_alb)

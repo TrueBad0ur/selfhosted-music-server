@@ -4,11 +4,11 @@ import time
 from pathlib import Path
 
 from common import AUDIO_EXTENSIONS, is_excluded
-from lastfm import _lastfm_track_name
+from catalog import canonical_track_name
 from scan_duplicates import _safe_dirname
 
 
-def scan_singles(root: Path, fix: bool, lastfm_key: str) -> int:
+def scan_singles(root: Path, fix: bool) -> int:
     """Dissolve Singles folders — each track gets its own Artist/TrackName/ directory."""
     folders_done: int = 0
 
@@ -42,7 +42,7 @@ def scan_singles(root: Path, fix: bool, lastfm_key: str) -> int:
             stem   = Path(fn).stem
             title = stem.split(' - ', 1)[1] if ' - ' in stem else stem
             title = _re.sub(r'^\d+[\s.\-]+', '', title).strip()
-            lfm_name = _lastfm_track_name(artist, title, lastfm_key)
+            lfm_name = canonical_track_name(artist, title)
             time.sleep(0.2)
             single_name = _safe_dirname(lfm_name if lfm_name else title)
             dest_dir  = p.parent / single_name
@@ -66,7 +66,7 @@ def scan_singles(root: Path, fix: bool, lastfm_key: str) -> int:
             remaining = list(p.iterdir())
             if not remaining:
                 p.rmdir()
-                print(f"      [✓] removed empty Singles/")
+                print("      [✓] removed empty Singles/")
             else:
                 print(f"      [!] Singles/ not empty after move: {[x.name for x in remaining]}")
 

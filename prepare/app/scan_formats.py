@@ -79,6 +79,8 @@ def _transcode_to_mp3(source: Path) -> Path | None:
             media.save()
     except Exception as exc:
         print(f"      [ERROR] tag copy failed for {destination.name}: {exc}")
+        destination.unlink(missing_ok=True)
+        return None
 
     source.unlink()
     return destination
@@ -120,7 +122,7 @@ def scan_mixed_formats(root: Path, fix: bool) -> int:
     print(f"\n{'─'*60}")
     print(f"  Albums with mixed formats: {albums_found}")
     if fix:
-        print(f"  Mode: FIX applied")
+        print("  Mode: FIX applied")
     else:
-        print(f"  Mode: DRY-RUN (use --fix to apply changes)")
+        print("  Mode: DRY-RUN (use --fix to apply changes)")
     return albums_found

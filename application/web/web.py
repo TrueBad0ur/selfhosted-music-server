@@ -29,13 +29,14 @@ from download_music import check_youtube_access, fetch_track_preview, find_track
 from intake import IntakeError, inspect_file, list_incoming, publish_incoming, resolve_incoming
 from metadata import (
     JUNK_ALBUM_RE,
-    SINGLE_EP_RE,
     artist_album_entries,
     artist_search,
     best_cover_url,
     deezer_artist_image,
     extract_title_from_stem,
     find_named_dir,
+    is_single_or_ep,
+    popularity_threshold,
     slug,
     title_on_disk,
     title_variants,
@@ -51,7 +52,6 @@ app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_BYTES", str(2 
 
 MUSIC_DIR = Path(os.environ.get("MUSIC_DIR", "/music"))
 INCOMING_DIR = Path(os.environ.get("INCOMING_DIR", "/incoming"))
-LASTFM_KEY = os.environ.get("LASTFM_KEY") or os.environ.get("LASTFM_APIKEY", "")
 
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
@@ -62,13 +62,6 @@ _analysis_store: dict[str, dict] = {}
 _CACHE_TTL = 60
 _youtube_status_cache: dict = {"ok": True, "error": "", "ts": 0}
 _YOUTUBE_STATUS_TTL = 300
-
-
-@app.before_request
-def require_auth():
-    # Access is gated upstream by nginx + oauth2-proxy (Google SSO). This container
-    # is not published on the host directly, so only trusted proxy traffic reaches here.
-    return None
 
 
 def _new_job(label: str, hidden: bool = False) -> str:
@@ -115,12 +108,37 @@ def _invalidate_library():
     _library_cache["ts"] = 0
 
 
+def _within_music(path: Path | None) -> Path | None:
+    """Return a path only if it resolves inside MUSIC_DIR."""
+    if path is None:
+        return None
+    try:
+        resolved = path.resolve()
+        root = MUSIC_DIR.resolve()
+    except OSError:
+        return None
+    if resolved == root or root in resolved.parents:
+        return resolved
+    return None
+
+
+def _music_artist_dir(artist: str, fuzzy: bool = True) -> Path | None:
+    return _within_music(find_named_dir(MUSIC_DIR, artist, fuzzy=fuzzy))
+
+
+def _music_album_dir(artist: str, album: str) -> Path | None:
+    artist_dir = _music_artist_dir(artist)
+    if not artist_dir:
+        return None
+    return _within_music(find_named_dir(artist_dir, album))
+
+
 def _run_command(job_id: str, command: list[str], rescan: bool = False):
     import subprocess
 
     display_command = list(command)
     for index, argument in enumerate(display_command[:-1]):
-        if argument in {"--lastfm-key", "--password"}:
+        if argument == "--password":
             display_command[index + 1] = "***"
     _append(job_id, "$ " + " ".join(display_command))
     process = subprocess.Popen(
@@ -162,9 +180,9 @@ def _run_download(
 
 
 def _run_download_track(job_id: str, artist: str, title: str, album: str):
-    artist_dir = find_named_dir(MUSIC_DIR, artist, fuzzy=True) or MUSIC_DIR / _safe_component(artist, "Unknown Artist")
+    artist_dir = _music_artist_dir(artist) or MUSIC_DIR / _safe_component(artist, "Unknown Artist")
     if album:
-        album_dir = find_named_dir(artist_dir, album) or artist_dir / _safe_component(album, "Singles")
+        album_dir = _within_music(find_named_dir(artist_dir, album)) or artist_dir / _safe_component(album, "Singles")
     else:
         album_dir = artist_dir / "Singles"
     _run_command(job_id, [
@@ -225,6 +243,10 @@ def _disk_titles(album_dir: Path) -> tuple[list[tuple[int, str]], set[str]]:
     return files, variants
 
 
+def _find_music_track_file(album_dir: Path | None, title: str) -> Path | None:
+    return _within_music(_find_track_file(album_dir, title)) if album_dir else None
+
+
 def _find_track_file(album_dir: Path, title: str) -> Path | None:
     target = slug(title)
     for path in sorted(album_dir.iterdir()):
@@ -247,7 +269,7 @@ def _album_tracks(
 ) -> tuple[list[str], dict]:
     clean_album = re.sub(r"^\d{4}\s*-\s*", "", album)
     info = verified_album_info(
-        artist, clean_album, LASTFM_KEY, preferred_source=catalog_source or None
+        artist, clean_album, preferred_source=catalog_source or None
     )
     return info.get("tracks", []), info
 
@@ -341,11 +363,6 @@ def index():
     return send_from_directory("static", "index.html")
 
 
-@app.route("/tools/api/health")
-def health():
-    return jsonify({"status": "ok", "music_dir": MUSIC_DIR.is_dir(), "incoming_dir": INCOMING_DIR.is_dir()})
-
-
 def _youtube_status(force: bool = False) -> dict:
     now = time.time()
     if not force and now - _youtube_status_cache["ts"] < _YOUTUBE_STATUS_TTL:
@@ -369,7 +386,7 @@ def search_artists_route():
     query = request.args.get("q", "").strip()
     if len(query) < 2:
         return jsonify([])
-    artists = artist_search(query, LASTFM_KEY)
+    artists = artist_search(query)
     images = [best_cover_url(artist.get("image", []), "medium") for artist in artists]
     missing = [index for index, image in enumerate(images) if not image]
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -390,8 +407,8 @@ def search_artists_route():
 
 @app.route("/tools/api/artist/<path:artist>/albums")
 def artist_albums(artist: str):
-    entries = artist_album_entries(artist, LASTFM_KEY, limit=200)
-    artist_dir = find_named_dir(MUSIC_DIR, artist, fuzzy=True)
+    entries = artist_album_entries(artist, limit=200)
+    artist_dir = _music_artist_dir(artist)
     existing = {
         slug(path.name) for path in artist_dir.iterdir() if path.is_dir()
     } if artist_dir else set()
@@ -400,19 +417,13 @@ def artist_albums(artist: str):
     # default view matches what --all-albums would fetch - but here we still return
     # everything else too, just flagged, so the UI can reveal the long tail on demand
     # instead of it silently vanishing.
-    top_playcount = max((item["playcount"] for item in entries), default=0)
-    relative_threshold = int(top_playcount * 0.05)
-    threshold = max(500, relative_threshold) if top_playcount >= 500 else relative_threshold
-
+    threshold = popularity_threshold(entries)
     filtered = [item for item in entries if not JUNK_ALBUM_RE.search(item["name"])]
     filtered.sort(key=lambda item: item["playcount"], reverse=True)
     studio_count = 0
     result = []
     for item in filtered:
-        is_single = (
-            str(item.get("type") or "").casefold() in {"single", "ep"}
-            or bool(SINGLE_EP_RE.search(item["name"]))
-        )
+        is_single = is_single_or_ep(item)
         popular = item["playcount"] >= threshold and (is_single or studio_count < 15)
         if popular and not is_single:
             studio_count += 1
@@ -440,8 +451,7 @@ def album_local_tracks():
     if not artist or not album:
         return jsonify({"error": "artist and album required"}), 400
     clean_album = re.sub(r"^\d{4}\s*-\s*", "", album)
-    artist_dir = find_named_dir(MUSIC_DIR, artist, fuzzy=True)
-    album_dir = find_named_dir(artist_dir, clean_album) if artist_dir else None
+    album_dir = _music_album_dir(artist, clean_album)
     disk_files, _ = _disk_titles(album_dir) if album_dir else ([], set())
     return jsonify([
         {"num": number, "title": title, "on_disk": True}
@@ -456,8 +466,7 @@ def album_tracks():
     if not artist or not album:
         return jsonify({"error": "artist and album required"}), 400
     clean_album = re.sub(r"^\d{4}\s*-\s*", "", album)
-    artist_dir = find_named_dir(MUSIC_DIR, artist, fuzzy=True)
-    album_dir = find_named_dir(artist_dir, clean_album) if artist_dir else None
+    album_dir = _music_album_dir(artist, clean_album)
     disk_files, disk_slugs = _disk_titles(album_dir) if album_dir else ([], set())
     catalog_source = request.args.get("source", "").strip()
     tracks, info = _album_tracks(artist, clean_album, catalog_source)
@@ -489,8 +498,7 @@ def album_keep_remixes():
     keep = bool(body.get("keep"))
     if not artist or not album:
         return jsonify({"error": "artist and album required"}), 400
-    artist_dir = find_named_dir(MUSIC_DIR, artist, fuzzy=True)
-    album_dir = find_named_dir(artist_dir, album) if artist_dir else None
+    album_dir = _music_album_dir(artist, album)
     if not album_dir:
         return jsonify({"error": "album not found on disk"}), 404
     marker = album_dir / KEEP_REMIXES_MARKER
@@ -512,9 +520,8 @@ def track_sources():
     clean_album = re.sub(r"^\d{4}\s*-\s*", "", album) if album else None
     expected_duration = None
     if album:
-        artist_dir = find_named_dir(MUSIC_DIR, artist, fuzzy=True)
-        album_dir = find_named_dir(artist_dir, clean_album) if artist_dir else None
-        track_path = _find_track_file(album_dir, title) if album_dir else None
+        album_dir = _music_album_dir(artist, clean_album)
+        track_path = _find_music_track_file(album_dir, title) if album_dir else None
         if track_path:
             media = MutagenFile(str(track_path), easy=False)
             if media is not None and media.info is not None:
@@ -562,9 +569,8 @@ def track_replace():
     if not artist or not album or not title or not source_url:
         return jsonify({"error": "artist, album, title and source_url required"}), 400
     clean_album = re.sub(r"^\d{4}\s*-\s*", "", album)
-    artist_dir = find_named_dir(MUSIC_DIR, artist, fuzzy=True)
-    album_dir = find_named_dir(artist_dir, clean_album) if artist_dir else None
-    track_path = _find_track_file(album_dir, title) if album_dir else None
+    album_dir = _music_album_dir(artist, clean_album)
+    track_path = _find_music_track_file(album_dir, title) if album_dir else None
     if not track_path:
         return jsonify({"error": "track not found on disk"}), 404
     label = f"{artist} — {title} (replace)"
@@ -582,9 +588,8 @@ def delete_track():
     title = str(body.get("title", "")).strip()
     if not artist or not album or not title:
         return jsonify({"error": "artist, album and title required"}), 400
-    artist_dir = find_named_dir(MUSIC_DIR, artist, fuzzy=True)
-    album_dir = find_named_dir(artist_dir, album) if artist_dir else None
-    track_path = _find_track_file(album_dir, title) if album_dir else None
+    album_dir = _music_album_dir(artist, album)
+    track_path = _find_music_track_file(album_dir, title) if album_dir else None
     if not track_path:
         return jsonify({"error": "track not found on disk"}), 404
     track_path.unlink()
@@ -600,15 +605,14 @@ def delete_album():
     album = str(body.get("album", "")).strip()
     if not artist or not album:
         return jsonify({"error": "artist and album required"}), 400
-    artist_dir = find_named_dir(MUSIC_DIR, artist, fuzzy=True)
-    album_dir = find_named_dir(artist_dir, album) if artist_dir else None
+    album_dir = _music_album_dir(artist, album)
     if not album_dir or not album_dir.is_dir():
         return jsonify({"error": "album not found on disk"}), 404
     # The folder is deliberately kept (even empty) rather than removed - so
     # it's still there to pick as an Upload destination for a replacement.
     deleted = 0
     for item in sorted(album_dir.iterdir()):
-        if item.is_file():
+        if item.is_file() and item.suffix.casefold() in AUDIO_EXTENSIONS:
             item.unlink()
             deleted += 1
     _invalidate_library()
@@ -628,7 +632,7 @@ def download():
         return jsonify({"error": "artist and album required"}), 400
 
     info = verified_album_info(
-        artist, album, LASTFM_KEY, preferred_source=catalog_source or None
+        artist, album, preferred_source=catalog_source or None
     )
     if info.get("selection_required"):
         return jsonify(_catalog_selection_payload(info)), 409

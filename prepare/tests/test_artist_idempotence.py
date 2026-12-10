@@ -46,6 +46,30 @@ class ArtistIdempotenceTests(unittest.TestCase):
             process_file(path, False, False, False, True)
         self.assertEqual(output.getvalue(), "")
 
+    def test_comma_and_slash_in_artist_name_stay_intact(self):
+        for artist in ("Earth, Wind & Fire", "AC/DC"):
+            folder = artist.replace("/", "_")
+            album = Path(self.temp.name) / folder / "Album"
+            album.mkdir(parents=True)
+            path = album / f"{folder} - Track.flac"
+            subprocess.run([
+                "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                "sine=frequency=440:duration=0.05", str(path),
+            ], check=True)
+            media = MutagenFile(path)
+            media["artist"] = [artist]
+            media["albumartist"] = [artist]
+            media["album"] = ["Album"]
+            media["title"] = ["Track"]
+            media.save()
+
+            process_file(path, True, False, True, False)
+            self.assertEqual(MutagenFile(path).get("artist"), [artist])
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                process_file(path, False, False, True, False)
+            self.assertEqual(output.getvalue(), "")
+
     def test_existing_native_multivalue_artist_needs_no_fix(self):
         path = self._flac()
         media = MutagenFile(path)
@@ -79,6 +103,31 @@ class ArtistIdempotenceTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             process_file(path, False, False, True, True)
         self.assertEqual(output.getvalue(), "")
+
+    def test_watermark_rename_does_not_overwrite_existing_track(self):
+        album = Path(self.temp.name) / "Artist" / "Album"
+        album.mkdir(parents=True)
+        existing = album / "Artist - Track.flac"
+        watermarked = album / "Artist - Track (spam.example).flac"
+        subprocess.run([
+            "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+            "sine=frequency=300:duration=0.5", str(existing),
+        ], check=True)
+        subprocess.run([
+            "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+            "sine=frequency=600:duration=0.05", str(watermarked),
+        ], check=True)
+        for path in (existing, watermarked):
+            media = MutagenFile(path)
+            media["artist"] = ["Artist"]
+            media["albumartist"] = ["Artist"]
+            media["album"] = ["Album"]
+            media["title"] = ["Track"]
+            media.save()
+
+        process_file(watermarked, True, False, True, True)
+        self.assertGreater(existing.stat().st_size, 10_000)
+        self.assertTrue(watermarked.exists())
 
     def test_punctuation_only_artist_fragment_is_dropped_and_stays_dropped(self):
         album = Path(self.temp.name) / "алёна швец" / "первое свидание"

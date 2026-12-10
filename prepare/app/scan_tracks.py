@@ -8,7 +8,7 @@ from mutagen import File as MutagenFile
 from common import AUDIO_EXTENSIONS, is_excluded
 from tags import _get_tracknum, _set_tracknum, _frame_text
 from album import clean_album_dirname
-from lastfm import _lastfm_tracklist, _match_to_tracklist, _title_slug
+from catalog import canonical_tracklist, match_to_tracklist, track_slug
 
 _BONUS_TRACK_RE = _re.compile(
     r'\b(acoustic|live|remix|edit|radio.?edit|instrumental|karaoke|cover|'
@@ -17,7 +17,7 @@ _BONUS_TRACK_RE = _re.compile(
 )
 
 
-def scan_track_numbers(root: Path, fix: bool, lastfm_key: str) -> int:
+def scan_track_numbers(root: Path, fix: bool) -> int:
     """Set track numbers on existing files; never download missing tracks."""
     albums_done: int = 0
 
@@ -68,7 +68,7 @@ def scan_track_numbers(root: Path, fix: bool, lastfm_key: str) -> int:
         artist = p.parent.name
         album  = clean_album_dirname(p.name)
 
-        tracklist = _lastfm_tracklist(artist, album, lastfm_key)
+        tracklist = canonical_tracklist(artist, album)
         time.sleep(0.25)
 
         if not tracklist:
@@ -101,10 +101,10 @@ def scan_track_numbers(root: Path, fix: bool, lastfm_key: str) -> int:
                 tag_title = str((f.tags.get("\xa9nam") or [""])[0])
             else:
                 tag_title = ""
-            slug = _title_slug(tag_title) if tag_title else _title_slug(fpath.stem)
-            match = _match_to_tracklist(slug, tracklist)
+            slug = track_slug(tag_title) if tag_title else track_slug(fpath.stem)
+            match = match_to_tracklist(slug, tracklist)
             if match is None and tag_title:
-                match = _match_to_tracklist(_title_slug(fpath.stem), tracklist)
+                match = match_to_tracklist(track_slug(fpath.stem), tracklist)
             rank  = match[0] if match else None
             assignments.append((fpath, f, rank, existing_trck))
 
@@ -127,7 +127,7 @@ def scan_track_numbers(root: Path, fix: bool, lastfm_key: str) -> int:
                 _tt = str((_f.tags.get('\xa9nam') or [''])[0])
             else:
                 _tt = ''
-            _slug = _title_slug(_tt) if _tt else _title_slug(_fp.stem)
+            _slug = track_slug(_tt) if _tt else track_slug(_fp.stem)
             unmatched_slugs.append((_slug, _fp))
 
         if missing:
@@ -154,7 +154,7 @@ def scan_track_numbers(root: Path, fix: bool, lastfm_key: str) -> int:
                 if _BONUS_TRACK_RE.search(name):
                     print(f"      [MISSING/BONUS] track {rank}: '{name}' (skipped — acoustic/remix/bonus)")
                 else:
-                    missing_slug = _title_slug(name)
+                    missing_slug = track_slug(name)
                     near = next(
                         (fp for sl, fp in unmatched_slugs
                          if SequenceMatcher(None, missing_slug, sl).ratio() >= 0.82),
@@ -165,11 +165,14 @@ def scan_track_numbers(root: Path, fix: bool, lastfm_key: str) -> int:
                         print(f"      [NEAR MATCH] track {rank}: '{name}' ≈ '{near.name}'")
                         print(f"               → rename: '{near.name}' → '{canonical.name}'")
                         if fix:
-                            try:
-                                near.rename(canonical)
-                                print(f"               [✓] renamed")
-                            except Exception as e:
-                                print(f"               [ERROR] {e}")
+                            if canonical.exists():
+                                print(f"               [SKIP] '{canonical.name}' already exists")
+                            else:
+                                try:
+                                    near.rename(canonical)
+                                    print("               [✓] renamed")
+                                except Exception as e:
+                                    print(f"               [ERROR] {e}")
                     else:
                         real_missing += 1
                         print(f"      [MISSING] track {rank}: '{name}'")

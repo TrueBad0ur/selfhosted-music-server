@@ -288,7 +288,7 @@ def process_file(
                 tags["albumartist"] = correct_albumartist
 
             current_artist = tags.get("artist", "")
-            artist_parts = [a.strip() for a in _re.split(r'\s*[;,/\n\x00]\s*', current_artist) if a.strip()]
+            artist_parts = [a.strip() for a in _re.split(r'\s*[;\n\x00]\s*', current_artist) if a.strip()]
             filename_artist = artist_from_filename(path.stem)
             album_fragments = {
                 value.strip().casefold()
@@ -342,7 +342,7 @@ def process_file(
                 issues.append(f"artist: '{current_artist or '<empty>'}' → '{new_artist}'")
                 if fix:
                     new_artist_values = [
-                        value.strip() for value in _re.split(r'\s*[;,/\n\x00]\s*', new_artist)
+                        value.strip() for value in _re.split(r'\s*[;\n\x00]\s*', new_artist)
                         if value.strip()
                     ]
                     set_tag(f, "artist", new_artist_values)
@@ -367,11 +367,14 @@ def process_file(
                 except Exception as e:
                     print(f"      [ERROR] save failed: {e}")
             if new_stem != path.stem:
-                try:
-                    path.rename(new_path)
-                    print(f"      [✓] renamed to '{new_path.name}'")
-                except Exception as e:
-                    print(f"      [ERROR] rename failed: {e}")
+                if new_path.exists():
+                    print(f"      [SKIP] rename: '{new_path.name}' already exists")
+                else:
+                    try:
+                        path.rename(new_path)
+                        print(f"      [✓] renamed to '{new_path.name}'")
+                    except Exception as e:
+                        print(f"      [ERROR] rename failed: {e}")
 
 
 def scan_filename_prefixes(root: Path, fix: bool) -> int:
@@ -433,7 +436,7 @@ def scan_filename_prefixes(root: Path, fix: bool) -> int:
                 if not new_path.exists():
                     try:
                         old_path.rename(new_path)
-                        print(f"          [✓] renamed")
+                        print("          [✓] renamed")
                     except Exception as e:
                         print(f"          [ERROR] {e}")
                 else:
@@ -442,9 +445,9 @@ def scan_filename_prefixes(root: Path, fix: bool) -> int:
                     if src_pri < dst_pri:
                         new_path.unlink()
                         old_path.rename(new_path)
-                        print(f"          [✓] replaced existing with better format")
+                        print("          [✓] replaced existing with better format")
                     else:
                         old_path.unlink()
-                        print(f"          [✓] dropped (target already exists, same/better format)")
+                        print("          [✓] dropped (target already exists, same/better format)")
 
     return albums_found

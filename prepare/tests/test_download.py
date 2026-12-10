@@ -67,7 +67,7 @@ class DownloadTests(unittest.TestCase):
                     )
                 self.assertEqual(command[1], "https://www.youtube.com/watch?v=official-id")
                 self.assertNotIn("--ignore-errors", command)
-                self.assertIn("youtube:player_client=android,web", command)
+                self.assertIn("youtube:player_client=android_vr", command)
                 output = next(item for item in command if "%(id)s.%(ext)s" in item)
                 temp_dir = Path(output).parent
                 (temp_dir / "id.mp3").write_bytes(b"audio")
@@ -301,7 +301,7 @@ class DownloadTests(unittest.TestCase):
 
     def test_cli_catalog_choice_prints_all_tracks_and_selects_number(self):
         choices = {
-            "lastfm": ["One", "Two"],
+            "musicbrainz": ["One", "Two"],
             "deezer": ["First", "Second", "Third"],
         }
         stdin = MagicMock()
@@ -310,7 +310,7 @@ class DownloadTests(unittest.TestCase):
             selected = download_music._choose_catalog_source(choices)
         self.assertEqual(selected, "deezer")
         text = output.getvalue()
-        self.assertIn("[1] lastfm", text)
+        self.assertIn("[1] musicbrainz", text)
         self.assertIn("1. One", text)
         self.assertIn("[2] deezer", text)
         self.assertIn("3. Third", text)
@@ -320,7 +320,7 @@ class DownloadTests(unittest.TestCase):
             destination = Path(temp) / "Artist" / "Album"
             args = SimpleNamespace(
                 out=temp, artist="Artist", album="Album", dest=str(destination),
-                delay=0, dry_run=False, lastfm_key="key", allow_partial=False, keep_remixes=False,
+                delay=0, dry_run=False, allow_partial=False, keep_remixes=False,
             )
             info = {
                 "artist": "Artist", "name": "Album", "year": "2020",
@@ -346,7 +346,7 @@ class DownloadTests(unittest.TestCase):
             destination = Path(temp) / "Artist" / "Album"
             args = SimpleNamespace(
                 out=temp, artist="Artist", album="Album", dest=str(destination),
-                delay=0, dry_run=False, lastfm_key="key", allow_partial=False, keep_remixes=False,
+                delay=0, dry_run=False, allow_partial=False, keep_remixes=False,
             )
             info = {
                 "artist": "Artist", "name": "Album", "year": "",
@@ -371,7 +371,7 @@ class DownloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             args = SimpleNamespace(
                 out=temp, artist="Artist", album="Album", dest="",
-                delay=0, dry_run=True, lastfm_key="key", allow_partial=False, keep_remixes=False,
+                delay=0, dry_run=True, allow_partial=False, keep_remixes=False,
             )
             info = {
                 "artist": "Artist", "name": "Album", "year": "2024",

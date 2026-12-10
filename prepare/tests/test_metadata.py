@@ -9,7 +9,7 @@ from common import is_excluded
 
 
 class MetadataTests(unittest.TestCase):
-    def test_artist_search_merges_deezer_and_musicbrainz_without_lastfm(self):
+    def test_artist_search_merges_deezer_and_musicbrainz(self):
         deezer = [{
             "name": "Artist", "nb_fan": 123, "picture_medium": "deezer-cover",
         }]
@@ -18,9 +18,8 @@ class MetadataTests(unittest.TestCase):
             {"id": "other-id", "name": "Other Artist", "score": 91},
         ]
         with patch("metadata._deezer_artist_search", return_value=deezer), \
-             patch("metadata._musicbrainz_artist_search", return_value=musicbrainz), \
-             patch("metadata.lastfm_request", side_effect=AssertionError("Last.fm called")):
-            artists = metadata.artist_search("Artist", "unused", limit=10)
+             patch("metadata._musicbrainz_artist_search", return_value=musicbrainz):
+            artists = metadata.artist_search("Artist", limit=10)
         self.assertEqual([item["name"] for item in artists], ["Artist", "Other Artist"])
         self.assertEqual(artists[0]["listeners"], 123)
         self.assertEqual(artists[0]["image"][0]["#text"], "deezer-cover")
@@ -41,9 +40,8 @@ class MetadataTests(unittest.TestCase):
             },
         ]
         with patch("metadata._deezer_artist_albums", return_value=deezer), \
-             patch("metadata._musicbrainz_artist_release_groups", return_value=musicbrainz), \
-             patch("metadata.lastfm_request", side_effect=AssertionError("Last.fm called")):
-            albums = metadata.artist_album_entries("Artist", "unused")
+             patch("metadata._musicbrainz_artist_release_groups", return_value=musicbrainz):
+            albums = metadata.artist_album_entries("Artist")
         self.assertEqual([item["name"] for item in albums], ["Popular Album", "Missing EP"])
         self.assertEqual(albums[0]["playcount"], 500)
         self.assertEqual(albums[1]["type"], "EP")
@@ -87,6 +85,16 @@ class MetadataTests(unittest.TestCase):
             expected.mkdir()
             self.assertEqual(metadata.find_named_dir(root, "artist"), expected)
 
+    def test_find_named_dir_rejects_absolute_and_parent_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "music"
+            root.mkdir()
+            outside = Path(temp) / "outside"
+            outside.mkdir()
+            self.assertIsNone(metadata.find_named_dir(root, str(outside)))
+            self.assertIsNone(metadata.find_named_dir(root, ".."))
+            self.assertIsNone(metadata.find_named_dir(root, "../outside"))
+
     def test_popular_filter_is_shared_and_deterministic(self):
         entries = [
             {"name": "Studio One", "playcount": 10000, "images": []},
@@ -95,27 +103,25 @@ class MetadataTests(unittest.TestCase):
             {"name": "Song - Single", "playcount": 1000, "images": []},
         ]
         with patch("metadata.artist_album_entries", return_value=entries):
-            studios, singles = metadata.popular_album_entries("Artist", "key")
+            studios, singles = metadata.popular_album_entries("Artist")
         self.assertEqual([item["name"] for item in studios], ["Studio One"])
         self.assertEqual([item["name"] for item in singles], ["Song - Single"])
 
-    def test_album_info_uses_musicbrainz_without_lastfm(self):
-        with patch("metadata.lastfm_request", side_effect=AssertionError("Last.fm called")), \
-             patch("metadata.musicbrainz_album_info", return_value={
+    def test_album_info_uses_musicbrainz(self):
+        with patch("metadata.musicbrainz_album_info", return_value={
                  "tracks": ["One", "Two"], "durations": [60, 70],
                  "artists": [["X"], ["X"]], "year": "2020",
                  "cover_url": "cover", "name": "A", "artist": "X",
              }):
-            info = metadata.album_info("X", "A", "key")
+            info = metadata.album_info("X", "A")
         self.assertEqual(info["tracks"], ["One", "Two"])
         self.assertEqual(info["year"], "2020")
         self.assertEqual(info["track_source"], "musicbrainz")
 
-    def test_track_info_uses_catalog_resolver_without_lastfm(self):
+    def test_track_info_uses_catalog_resolver(self):
         resolved = {"title": "Canonical", "artists": ["Artist"], "album": "Album"}
-        with patch("metadata.resolve_track_metadata", return_value=resolved), \
-             patch("metadata.lastfm_request", side_effect=AssertionError("Last.fm called")):
-            info = metadata.track_info("Artist", "Track", "unused")
+        with patch("metadata.resolve_track_metadata", return_value=resolved):
+            info = metadata.track_info("Artist", "Track")
         self.assertEqual(info, {"title": "Canonical", "artist": "Artist", "album": "Album"})
 
     def test_musicbrainz_uses_earliest_release_year_when_detail_falls_back(self):
@@ -222,18 +228,19 @@ class MetadataTests(unittest.TestCase):
         base = {
             "artist": "Artist", "name": "Album", "year": "2020",
             "tracks": ["One", "Two"], "cover_url": "", "error": None,
-            "catalogs": {"lastfm": ["One", "Two"], "musicbrainz": ["One", "Two", "Three"]},
-            "catalog_durations": {"lastfm": [], "musicbrainz": [60, 70, 80]},
+            "catalogs": {"deezer": ["One", "Two"], "musicbrainz": ["One", "Two", "Three"]},
+            "catalog_durations": {"deezer": [], "musicbrainz": [60, 70, 80]},
         }
         itunes = {"tracks": ["One", "Two"], "durations": [61, 71], "year": "2019", "cover_url": "itunes-cover"}
-        deezer = {"tracks": [], "durations": [], "year": "", "cover_url": ""}
+        deezer = {"tracks": ["One", "Two"], "durations": [61, 71], "year": "", "cover_url": ""}
+        empty = {"tracks": [], "durations": [], "artists": [], "year": "", "cover_url": ""}
         with patch("metadata.album_info", return_value=base), \
              patch("metadata.itunes_album_info", return_value=itunes), \
              patch("metadata.deezer_album_info", return_value=deezer), \
-             patch("metadata.fourwords_album_info", return_value=deezer):
-            info = metadata.verified_album_info("Artist", "Album", "key")
+             patch("metadata.fourwords_album_info", return_value=empty):
+            info = metadata.verified_album_info("Artist", "Album")
         self.assertEqual(info["tracks"], ["One", "Two"])
-        self.assertEqual(info["verified_by"], ["lastfm", "itunes"])
+        self.assertEqual(info["verified_by"], ["deezer", "itunes"])
         self.assertEqual(info["year"], "2019")
         self.assertEqual(info["cover_url"], "itunes-cover")
         self.assertEqual(info["track_durations"], [61, 71])
@@ -243,18 +250,18 @@ class MetadataTests(unittest.TestCase):
         base = {
             "artist": "Artist", "name": "Album", "year": "2020",
             "tracks": tracks, "cover_url": "cover", "error": None,
-            "catalogs": {"lastfm": tracks, "musicbrainz": []},
-            "catalog_durations": {"lastfm": [], "musicbrainz": []},
-            "catalog_artists": {"lastfm": [["Artist"]] * 3, "musicbrainz": []},
+            "catalogs": {"musicbrainz": tracks},
+            "catalog_durations": {"musicbrainz": []},
+            "catalog_artists": {"musicbrainz": [["Artist"]] * 3},
         }
         empty = {
             "tracks": [], "durations": [], "artists": [],
             "year": "", "cover_url": "",
         }
         with patch("metadata.album_info", return_value=base),              patch("metadata.itunes_album_info", return_value=empty),              patch("metadata.deezer_album_info", return_value=empty),              patch("metadata.fourwords_album_info", return_value=empty):
-            info = metadata.verified_album_info("Artist", "Album", "key")
+            info = metadata.verified_album_info("Artist", "Album")
         self.assertEqual(info["tracks"], tracks)
-        self.assertEqual(info["verified_by"], ["lastfm"])
+        self.assertEqual(info["verified_by"], ["musicbrainz"])
         self.assertTrue(info["single_source"])
         self.assertIsNone(info["error"])
 
@@ -262,26 +269,27 @@ class MetadataTests(unittest.TestCase):
         base = {
             "artist": "Artist", "name": "Album", "year": "",
             "tracks": ["One", "Two"], "cover_url": "", "error": None,
-            "catalogs": {"lastfm": ["One", "Two"], "musicbrainz": ["Other"]},
-            "catalog_durations": {"lastfm": [], "musicbrainz": [60]},
+            "catalogs": {"deezer": ["One", "Two"], "musicbrainz": ["Other"]},
+            "catalog_durations": {"deezer": [], "musicbrainz": [60]},
         }
         itunes = {"tracks": ["Different", "Edition", "Here"], "durations": [1, 2, 3], "year": "", "cover_url": ""}
-        deezer = {"tracks": [], "durations": [], "year": "", "cover_url": ""}
+        deezer = {"tracks": ["Third", "Fourth", "Fifth"], "durations": [1, 2, 3], "year": "", "cover_url": ""}
+        empty = {"tracks": [], "durations": [], "artists": [], "year": "", "cover_url": ""}
         with patch("metadata.album_info", return_value=base), \
              patch("metadata.itunes_album_info", return_value=itunes), \
              patch("metadata.deezer_album_info", return_value=deezer), \
-             patch("metadata.fourwords_album_info", return_value=deezer):
-            info = metadata.verified_album_info("Artist", "Album", "key")
+             patch("metadata.fourwords_album_info", return_value=empty):
+            info = metadata.verified_album_info("Artist", "Album")
         self.assertEqual(info["tracks"], [])
         self.assertTrue(info["selection_required"])
         self.assertEqual(
             set(info["catalog_choices"]),
-            {"lastfm", "musicbrainz", "itunes"},
+            {"deezer", "musicbrainz", "itunes"},
         )
 
         with patch("metadata.album_info", return_value=base),              patch("metadata.itunes_album_info", return_value=itunes),              patch("metadata.deezer_album_info", return_value=deezer),              patch("metadata.fourwords_album_info", return_value=deezer):
             selected = metadata.verified_album_info(
-                "Artist", "Album", "key", preferred_source="itunes",
+                "Artist", "Album", preferred_source="itunes",
             )
         self.assertEqual(selected["tracks"], itunes["tracks"])
         self.assertEqual(selected["selected_source"], "itunes")
@@ -294,9 +302,9 @@ class MetadataTests(unittest.TestCase):
             "tracks": ["Burn (feat. Wrenn)", "Find You", "Lost Time (feat. Beau Young Prince)"],
             "cover_url": "", "error": None,
             "catalogs": {
-                "lastfm": ["Burn (feat. Wrenn)", "Find You", "Lost Time (feat. Beau Young Prince)"],
+                "musicbrainz": ["Burn (feat. Wrenn)", "Find You", "Lost Time (feat. Beau Young Prince)"],
             },
-            "catalog_durations": {"lastfm": []},
+            "catalog_durations": {"musicbrainz": []},
         }
         itunes = {"tracks": [], "durations": [], "year": "", "cover_url": ""}
         deezer = {
@@ -307,8 +315,8 @@ class MetadataTests(unittest.TestCase):
              patch("metadata.itunes_album_info", return_value=itunes), \
              patch("metadata.deezer_album_info", return_value=deezer), \
              patch("metadata.fourwords_album_info", return_value=itunes):
-            info = metadata.verified_album_info("Auram", "Lost Time", "key")
-        self.assertEqual(info["verified_by"], ["lastfm", "deezer"])
+            info = metadata.verified_album_info("Auram", "Lost Time")
+        self.assertEqual(info["verified_by"], ["deezer", "musicbrainz"])
         self.assertEqual(info["tracks"], base["tracks"])
         self.assertEqual(info["track_durations"], [224, 208, 200])
 
@@ -341,8 +349,8 @@ class MetadataTests(unittest.TestCase):
         base = {
             "artist": "Виктория Дайнеко", "name": "Иголка", "year": "",
             "tracks": tracks, "cover_url": "", "error": None,
-            "catalogs": {"lastfm": tracks, "musicbrainz": []},
-            "catalog_durations": {"lastfm": [], "musicbrainz": []},
+            "catalogs": {"musicbrainz": tracks},
+            "catalog_durations": {"musicbrainz": []},
         }
         empty = {"tracks": [], "durations": [], "year": "", "cover_url": ""}
         fourwords = {
@@ -352,8 +360,8 @@ class MetadataTests(unittest.TestCase):
              patch("metadata.itunes_album_info", return_value=empty), \
              patch("metadata.deezer_album_info", return_value=empty), \
              patch("metadata.fourwords_album_info", return_value=fourwords):
-            info = metadata.verified_album_info("Виктория Дайнеко", "Иголка", "key")
-        self.assertEqual(info["verified_by"], ["lastfm", "fourwords"])
+            info = metadata.verified_album_info("Виктория Дайнеко", "Иголка")
+        self.assertEqual(info["verified_by"], ["musicbrainz", "fourwords"])
         self.assertEqual(info["year"], "2008")
         self.assertEqual(info["track_durations"], [223, 192])
 
@@ -363,18 +371,19 @@ class MetadataTests(unittest.TestCase):
         base = {
             "artist": "Artist", "name": "Album", "year": "2006",
             "tracks": short, "cover_url": "", "error": None,
-            "catalogs": {"lastfm": short, "musicbrainz": complete},
+            "catalogs": {"deezer": short, "musicbrainz": complete},
             "catalog_durations": {
-                "lastfm": [], "musicbrainz": [60, 70, 80, 90],
+                "deezer": [], "musicbrainz": [60, 70, 80, 90],
             },
         }
         empty = {"tracks": [], "durations": [], "year": "", "cover_url": ""}
+        deezer_mock = {"tracks": short, "durations": [], "year": "", "cover_url": ""}
         with patch("metadata.album_info", return_value=base), \
              patch("metadata.itunes_album_info", return_value=empty), \
-             patch("metadata.deezer_album_info", return_value=empty), \
+             patch("metadata.deezer_album_info", return_value=deezer_mock), \
              patch("metadata.fourwords_album_info", return_value=empty):
-            info = metadata.verified_album_info("Artist", "Album", "key")
-        self.assertEqual(info["verified_by"], ["lastfm", "musicbrainz"])
+            info = metadata.verified_album_info("Artist", "Album")
+        self.assertEqual(info["verified_by"], ["deezer", "musicbrainz"])
         self.assertEqual(info["tracks"], complete)
         self.assertEqual(info["track_durations"], [60, 70, 80, 90])
 
@@ -383,10 +392,10 @@ class MetadataTests(unittest.TestCase):
         base = {
             "artist": "Alpha", "name": "Album", "year": "2024",
             "tracks": tracks, "cover_url": "", "error": None,
-            "catalogs": {"lastfm": tracks, "musicbrainz": tracks},
-            "catalog_durations": {"lastfm": [], "musicbrainz": [60, 70]},
+            "catalogs": {"deezer": tracks, "musicbrainz": tracks},
+            "catalog_durations": {"deezer": [], "musicbrainz": [60, 70]},
             "catalog_artists": {
-                "lastfm": [["Alpha"], ["Alpha"]],
+                "deezer": [["Alpha"], ["Alpha"]],
                 "musicbrainz": [["Alpha"], ["Alpha", "Beta"]],
             },
         }
@@ -395,7 +404,7 @@ class MetadataTests(unittest.TestCase):
              patch("metadata.itunes_album_info", return_value=empty), \
              patch("metadata.deezer_album_info", return_value=empty), \
              patch("metadata.fourwords_album_info", return_value=empty):
-            info = metadata.verified_album_info("Alpha", "Album", "key")
+            info = metadata.verified_album_info("Alpha", "Album")
         self.assertEqual(info["track_artists"], [["Alpha"], ["Alpha", "Beta"]])
 
     def test_track_metadata_requires_two_catalogs_and_merges_artists(self):

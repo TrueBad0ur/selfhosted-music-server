@@ -1,9 +1,17 @@
+"""Remove same-title duplicates inside one album.
+
+Distinct from scan_variants: this scanner only groups identical title keys and
+requires matching duration or byte-identical audio before deleting anything;
+scan_variants handles explicit filename suffixes (live, remix, etc.).
+"""
+
 import os
 import re as _re
 from pathlib import Path
 from mutagen import File as MutagenFile
 
-from common import AUDIO_EXTENSIONS, is_excluded, keeps_remixes, _FORMAT_PRIORITY
+from common import AUDIO_EXTENSIONS, audio_content_hash, is_excluded, keeps_remixes, _FORMAT_PRIORITY
+from metadata import title_key
 from tags import _frame_text
 
 _DUP_DELETE_VARIANT_RE = _re.compile(
@@ -19,16 +27,6 @@ _DUP_DELETE_VARIANT_NO_REMIX_RE = _re.compile(
     r'elements\s+live|in\s+concert)\b',
     _re.IGNORECASE,
 )
-
-
-def _dup_title_slug(title: str) -> str:
-    """Normalise a plain TITLE tag (not "Artist - Title", so no splitting on
-    " - " like lastfm._title_slug does - that would drop the song name and
-    keep only a trailing qualifier, e.g. "Decode - Live at Red Rocks").
-    "?" is kept since it's sometimes the only thing distinguishing two
-    otherwise-identical titles (The Wall's "In The Flesh?" vs "In The Flesh")."""
-    value = _re.sub(r"^\d+[\s.\-]+", "", title)
-    return _re.sub(r"[^\w?]", "", value.casefold())
 
 
 def _safe_dirname(name: str) -> str:
@@ -91,7 +89,9 @@ def scan_duplicates(root: Path, fix: bool) -> int:
                 title = str((f.tags.get("\xa9nam") or [""])[0]) or fpath.stem
             else:
                 title = fpath.stem
-            slug = _dup_title_slug(title)
+            # Plain TITLE tag: do not split on " - " (that would drop the song
+            # name); keep "?" because it can be the only distinguishing mark.
+            slug = title_key(title, keep_question=True)
             groups.setdefault(slug, []).append(fpath)
 
         dups = {slug: paths for slug, paths in groups.items() if len(paths) > 1}
@@ -113,7 +113,12 @@ def scan_duplicates(root: Path, fix: bool) -> int:
             print(f"      [DUP] keep: {keep.name}")
             for dp in delete:
                 dp_dur = getattr(getattr(MutagenFile(str(dp), easy=False), "info", None), "length", 0) or 0
-                dur_ok = keep_dur == 0 or dp_dur == 0 or abs(keep_dur - dp_dur) / keep_dur < 0.10
+                if keep_dur == 0 or dp_dur == 0:
+                    # Without a readable duration only bit-identical audio is safe
+                    # to discard; otherwise assume these are different recordings.
+                    dur_ok = audio_content_hash(keep) == audio_content_hash(dp)
+                else:
+                    dur_ok = abs(keep_dur - dp_dur) / keep_dur < 0.10
                 if not dur_ok:
                     keep_is_edit = bool(dup_variant_re.search(keep.stem))
                     dp_is_edit   = bool(dup_variant_re.search(dp.stem))
@@ -122,13 +127,14 @@ def scan_duplicates(root: Path, fix: bool) -> int:
                         print(f"            drop (variant): {keep.name}")
                         if fix:
                             keep.unlink()
-                            print(f"            [deleted]")
+                            keep = dp
+                            print("            [deleted]")
                     else:
                         print(f"            [SKIP] {dp.name} — duration mismatch ({dp_dur:.0f}s vs {keep_dur:.0f}s), verify manually")
                     continue
                 print(f"            drop: {dp.name}")
                 if fix:
                     dp.unlink()
-                    print(f"            [deleted]")
+                    print("            [deleted]")
 
     return albums_found

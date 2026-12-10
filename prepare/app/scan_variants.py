@@ -1,3 +1,9 @@
+"""Remove explicitly labelled variant tracks (live, remix, instrumental, ...).
+
+Distinct from scan_duplicates: variants are recognised by filename suffix, not
+by identical title, and the two scanners deliberately use separate rules.
+"""
+
 import os
 import re as _re
 from collections import defaultdict
@@ -165,7 +171,7 @@ def scan_variants(root: Path, fix: bool):
                 if fix:
                     try:
                         (p / f).unlink()
-                        print(f"        [✓]    deleted")
+                        print("        [✓]    deleted")
                         files_deleted += 1
                     except Exception as e:
                         print(f"        [ERROR] {e}")

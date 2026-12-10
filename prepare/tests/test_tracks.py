@@ -31,9 +31,9 @@ class TrackNumberTests(unittest.TestCase):
                 "trackone": (1, "Track One"),
                 "tracktwo": (2, "Track Two"),
             }
-            with patch("scan_tracks._lastfm_tracklist", return_value=tracklist), \
+            with patch("scan_tracks.canonical_tracklist", return_value=tracklist), \
                  patch("scan_tracks.time.sleep", return_value=None):
-                scan_track_numbers(root, True, "key")
+                scan_track_numbers(root, True)
 
             self.assertEqual(list(album.glob("*.flac")), [path])
             self.assertEqual(MutagenFile(path).get("tracknumber"), ["1"])

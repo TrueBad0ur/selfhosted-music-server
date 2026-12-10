@@ -21,7 +21,13 @@ from pathlib import Path
 
 from mutagen import File as MutagenFile
 from mutagen.id3 import APIC
-from common import KEEP_REMIXES_MARKER, safe_component, scan_stale_staging_dirs, staging_lock
+from common import (
+    AUDIO_EXTENSIONS,
+    KEEP_REMIXES_MARKER,
+    safe_component,
+    scan_stale_staging_dirs,
+    staging_lock,
+)
 from metadata import (
     artist_album_entries,
     extract_title_from_stem,
@@ -35,8 +41,6 @@ from metadata import (
 )
 from process_file import process_file
 from tags import set_tag
-
-AUDIO_EXTENSIONS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav"}
 
 # Set YTDLP_COOKIES_FILE to a cookies.txt (Netscape format, exported from a
 # logged-in browser session via an extension like "Get cookies.txt LOCALLY")
@@ -1140,7 +1144,7 @@ def _normalize_complete_album(
 
 
 def cmd_list_artist(args) -> bool:
-    albums = artist_album_entries(args.artist, args.lastfm_key, limit=100)
+    albums = artist_album_entries(args.artist, limit=100)
     if not albums:
         print(f"No albums found for '{args.artist}'")
         return False
@@ -1217,7 +1221,7 @@ def _cmd_download_album_locked(args) -> bool:
     print(f"\nLooking up album: {args.artist} — {args.album}")
     catalog_source = getattr(args, "catalog_source", "")
     info = verified_album_info(
-        args.artist, args.album, args.lastfm_key, args.delay, catalog_source or None
+        args.artist, args.album, args.delay, catalog_source or None
     )
     if info.get("selection_required"):
         selected_source = _choose_catalog_source(info.get("catalog_choices") or {}, args.artist, args.album)
@@ -1225,7 +1229,7 @@ def _cmd_download_album_locked(args) -> bool:
             return False
         print(f"\n  Selected catalog: {selected_source}")
         info = verified_album_info(
-            args.artist, args.album, args.lastfm_key, args.delay, selected_source
+            args.artist, args.album, args.delay, selected_source
         )
     if info.get("error") and not info.get("tracks"):
         print(f"  [ERROR] metadata lookup failed: {info['error']}")
@@ -1243,7 +1247,7 @@ def _cmd_download_album_locked(args) -> bool:
         seen_titles.add(key)
         keep_indices.append(index)
     if len(keep_indices) != len(info["tracks"]):
-        print(f"  [WARN] catalog listing has duplicate track title(s); ignoring the repeat(s)")
+        print("  [WARN] catalog listing has duplicate track title(s); ignoring the repeat(s)")
         info["tracks"] = [info["tracks"][i] for i in keep_indices]
         if info.get("track_durations"):
             info["track_durations"] = [
@@ -1399,7 +1403,7 @@ def _cmd_download_album_locked(args) -> bool:
 
 
 def cmd_download_track(args) -> bool:
-    info = track_info(args.artist, args.title, args.lastfm_key, args.delay)
+    info = track_info(args.artist, args.title, args.delay)
     artist = info["artist"]
     title = info["title"]
     output_dir = Path(args.out)
@@ -1421,11 +1425,6 @@ def main() -> int:
     parser.add_argument("--out", default="./downloads", metavar="DIR")
     parser.add_argument("--dest", default="", metavar="DIR")
     parser.add_argument("--delay", type=float, default=0.5, metavar="SEC")
-    parser.add_argument(
-        "--lastfm-key",
-        default=os.environ.get("LASTFM_KEY") or os.environ.get("LASTFM_APIKEY", ""),
-        metavar="KEY",
-    )
     parser.add_argument(
         "--catalog-source",
         default="",

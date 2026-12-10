@@ -44,12 +44,12 @@ class FullCleanupPipelineTests(unittest.TestCase):
             patch("prepare_music.scan_duplicates", return_value=0),
             patch("prepare_music.scan_variants", return_value=0),
             patch("prepare_music.scan_track_numbers", return_value=0),
-            patch("scan_singles._lastfm_track_name", return_value="Track"),
+            patch("scan_singles.canonical_track_name", return_value="Track"),
             patch("scan_singles.time.sleep", return_value=None),
         )
         with no_collection_issues[0], no_collection_issues[1], no_collection_issues[2], \
              no_collection_issues[3], no_collection_issues[4], no_collection_issues[5]:
-            run_full_cleanup(self.root, True, "key")
+            run_full_cleanup(self.root, True)
             destination = self.root / "Artist" / "Track" / "Artist - Track.flac"
             self.assertTrue(destination.is_file())
             self.assertFalse(self.singles.exists())
@@ -58,7 +58,7 @@ class FullCleanupPipelineTests(unittest.TestCase):
 
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                run_full_cleanup(self.root, False, "key")
+                run_full_cleanup(self.root, False)
             self.assertNotIn("[!]", output.getvalue())
 
     def test_accidental_title_subdirectory_is_flattened_but_disc_directory_is_kept(self):

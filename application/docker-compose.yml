@@ -23,11 +23,8 @@ services:
       ND_MUSICBRAINZ_USERAGENT: "Navidrome/0.52 (https://music.kubehomelab.space)"
       ND_PLUGINS_ENABLED: true
       ND_PLUGINS_AUTORELOAD: true
-      ND_AGENTS: "audiomuseai,lastfm,spotify,deezer"
+      ND_AGENTS: "audiomuseai,spotify,deezer"
       ND_DEVARTISTINFOTIMETOLIVE: "1s"
-      ND_LASTFM_ENABLED: "true"
-      ND_LASTFM_APIKEY: "${LASTFM_APIKEY}"
-      ND_LASTFM_SECRET: "${LASTFM_SECRET}"
       ND_COVERARTPRIORITY: "folder,embedded,external"
       ND_EXTAUTH_USERHEADER: "Remote-User"
       ND_EXTAUTH_TRUSTEDSOURCES: "172.18.0.0/16"
@@ -87,7 +84,6 @@ services:
       MUSIC_DIR: /music
       INCOMING_DIR: /incoming
       PREPARE_APP: /prepare_app
-      LASTFM_KEY: "${LASTFM_APIKEY}"
       NAVIDROME_URL: http://navidrome:4533
       NAVIDROME_USER: "${NAVIDROME_USER}"
       NAVIDROME_PASSWORD: "${NAVIDROME_PASSWORD}"

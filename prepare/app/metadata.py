@@ -13,10 +13,8 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 
-LASTFM_BASE = "https://ws.audioscrobbler.com/2.0/"
 MUSICBRAINZ_BASE = "https://musicbrainz.org/ws/2"
 USER_AGENT = "SelfhostedMusicServer/1.0 (https://github.com/TrueBad0ur/selfhosted-music-server)"
-LASTFM_PLACEHOLDER = "2a96cbd8b46e442fc41c2b86b821562f"
 _MUSICBRAINZ_LOCK = threading.Lock()
 _MUSICBRAINZ_LAST_REQUEST = 0.0
 
@@ -131,6 +129,13 @@ def slug(value: str, strip_year: bool = True) -> str:
     return re.sub(r"[^\w]", "", value.casefold())
 
 
+def title_key(value: str, keep_question: bool = False) -> str:
+    """Normalise a title for comparisons; optionally keep '?' distinctions."""
+    value = re.sub(r"^\d+[\s.\-]+", "", str(value))
+    pattern = r"[^\w?]" if keep_question else r"[^\w]"
+    return re.sub(pattern, "", value.casefold())
+
+
 def translit_slug(value: str, yot: str = "y") -> str:
     value = YEAR_PREFIX_RE.sub("", value).casefold()
     return re.sub(
@@ -193,12 +198,21 @@ _FUZZY_NAME_THRESHOLD = 0.84
 
 def find_named_dir(root: Path, name: str, fuzzy: bool = False) -> Path | None:
     """`fuzzy=True` also accepts a close same-script spelling variant (e.g.
-    "Uma2rman" vs a folder named "Uma2rmaH" - Last.fm itself is inconsistent
-    about which spelling it returns from different endpoints), picking the
-    single closest match above a strict similarity threshold. Only safe to
-    opt into for ARTIST-level lookups: album names within one artist are
-    often legitimately near-identical ("Best" vs "Best II"), so callers
-    resolving an album directory must leave this off."""
+    "Uma2rman" vs a folder named "Uma2rmaH"), picking the single closest
+    match above a strict similarity threshold. Only safe to opt into for
+    ARTIST-level lookups: album names within one artist are often
+    legitimately near-identical ("Best" vs "Best II"), so callers resolving
+    an album directory must leave this off.
+
+    Absolute paths and ".." components are rejected: without this, `root /
+    name` silently escapes the library and destructive callers can target
+    arbitrary files.
+    """
+    if not name:
+        return None
+    name_path = Path(name)
+    if name_path.is_absolute() or len(name_path.parts) != 1 or name_path.parts[0] in {".", ".."}:
+        return None
     exact = root / name
     if exact.is_dir():
         return exact
@@ -226,7 +240,7 @@ def best_cover_url(images: list[dict], preferred: str | None = None) -> str:
     for size in sizes:
         for image in images or []:
             url = image.get("#text", "")
-            if image.get("size") == size and url and LASTFM_PLACEHOLDER not in url:
+            if image.get("size") == size and url:
                 return url
     return ""
 
@@ -267,11 +281,6 @@ def _text_request(url: str, timeout: float = 15) -> str:
             if attempt == 0:
                 time.sleep(0.25)
     return ""
-
-
-def lastfm_request(method: str, params: dict, api_key: str, timeout: float = 15) -> dict:
-    query = urllib.parse.urlencode({"method": method, "api_key": api_key, "format": "json", **params})
-    return _json_request(f"{LASTFM_BASE}?{query}", timeout)
 
 
 def _credit_matches_artist(credit: list, target: str) -> bool:
@@ -405,8 +414,8 @@ def _musicbrainz_artist_search(artist: str, limit: int = 12) -> list[dict]:
     return list(data.get("artists") or [])
 
 
-def artist_search(artist: str, api_key: str = "", limit: int = 12) -> list[dict]:
-    """Search free catalogs without requiring a Last.fm API subscription."""
+def artist_search(artist: str, limit: int = 12) -> list[dict]:
+    """Merge Deezer and MusicBrainz artist search results."""
     merged = []
     deezer_by_slug = {}
     for item in _deezer_artist_search(artist, limit):
@@ -427,17 +436,7 @@ def artist_search(artist: str, api_key: str = "", limit: int = 12) -> list[dict]
         if current is None or candidate_rank > current_rank:
             deezer_by_slug[key] = candidate
     merged = list(deezer_by_slug.values())
-    merged.sort(
-        key=lambda item: (
-            slug(item["name"]) == slug(artist),
-            item["name"].casefold() == artist.casefold(),
-            item["listeners"],
-        ),
-        reverse=True,
-    )
-    if merged:
-        return merged[:limit]
-    seen = set()
+    seen = set(deezer_by_slug)
     for item in _musicbrainz_artist_search(artist, limit):
         name = str(item.get("name") or "").strip()
         key = slug(name)
@@ -450,6 +449,14 @@ def artist_search(artist: str, api_key: str = "", limit: int = 12) -> list[dict]
         })
         if len(merged) >= limit:
             break
+    merged.sort(
+        key=lambda item: (
+            slug(item["name"]) == slug(artist),
+            item["name"].casefold() == artist.casefold(),
+            item["listeners"],
+        ),
+        reverse=True,
+    )
     return merged[:limit]
 
 
@@ -459,9 +466,9 @@ _DEEZER_NO_PICTURE_HASH = "d41d8cd98f00b204e9800998ecf8427e"  # md5("") - Deezer
 def deezer_artist_image(artist: str) -> str:
     """Look up an artist photo on Deezer's editorially-curated catalog.
 
-    Last.fm artist images are community-uploaded and occasionally get replaced with
-    unrelated spam (betting-site QR codes etc.) with no moderation. Deezer's artist
-    photos come from its own catalog, so they're used as the preferred source instead.
+    Community-uploaded artist images are occasionally replaced with unrelated
+    spam (betting-site QR codes etc.) with no moderation. Deezer's artist photos
+    come from its own catalog, so they're used as the preferred source instead.
     """
     query = urllib.parse.urlencode({"q": artist, "limit": 5})
     data = _json_request(f"https://api.deezer.com/search/artist?{query}")
@@ -489,7 +496,7 @@ def _best_deezer_artist_match(matches: list[dict], artist: str) -> dict | None:
     )
 
 
-def artist_top_tracks(artist: str, api_key: str, limit: int = 20) -> list[str]:
+def artist_top_tracks(artist: str, limit: int = 20) -> list[str]:
     """Return Deezer's ranked tracks for compilation-style local albums."""
     matches = _deezer_artist_search(artist, 10)
     exact = _best_deezer_artist_match(matches, artist)
@@ -562,7 +569,7 @@ def _musicbrainz_artist_release_groups(artist: str, limit: int = 200) -> list[di
     return groups
 
 
-def artist_album_entries(artist: str, api_key: str = "", limit: int = 50) -> list[dict]:
+def artist_album_entries(artist: str, limit: int = 50) -> list[dict]:
     """Return a ranked Deezer catalog completed with canonical MusicBrainz releases."""
     entries = []
     by_slug = {}
@@ -617,8 +624,25 @@ def artist_album_entries(artist: str, api_key: str = "", limit: int = 50) -> lis
     return entries[:limit]
 
 
-def popular_album_entries(artist: str, api_key: str, studio_limit: int = 15) -> tuple[list[dict], list[dict]]:
-    entries = artist_album_entries(artist, api_key)
+def is_single_or_ep(item: dict) -> bool:
+    return str(item.get("type") or "").casefold() in {"single", "ep"} or bool(
+        SINGLE_EP_RE.search(item["name"])
+    )
+
+
+def popularity_threshold(entries: list[dict]) -> int:
+    """Return the play-count cutoff shared by the CLI and Web UI."""
+    top_playcount = max((int(item.get("playcount") or 0) for item in entries), default=0)
+    relative_threshold = int(top_playcount * 0.05)
+    # The 500-play floor filters noise for well-known artists (garbage entries hiding
+    # among real hits), but for a niche artist whose own top album never reaches 500
+    # plays, it demands more plays than their most popular release has - excluding
+    # every album, including the top one. Only apply the floor once it's reachable.
+    return max(500, relative_threshold) if top_playcount >= 500 else relative_threshold
+
+
+def popular_album_entries(artist: str, studio_limit: int = 15) -> tuple[list[dict], list[dict]]:
+    entries = artist_album_entries(artist)
     if not entries:
         return [], []
     entries = sorted(
@@ -626,29 +650,14 @@ def popular_album_entries(artist: str, api_key: str, studio_limit: int = 15) -> 
         key=lambda item: (int(item.get("playcount") or 0), str(item.get("year") or "")),
         reverse=True,
     )
-    top_playcount = max(item["playcount"] for item in entries)
-    relative_threshold = int(top_playcount * 0.05)
-    # The 500-play floor filters noise for well-known artists (garbage entries hiding
-    # among real hits), but for a niche artist whose own top album never reaches 500
-    # plays, it demands more plays than their most popular release has - excluding
-    # every album, including the top one. Only apply the floor once it's reachable.
-    threshold = max(500, relative_threshold) if top_playcount >= 500 else relative_threshold
-    filtered = [item for item in entries if item["playcount"] >= threshold and not JUNK_ALBUM_RE.search(item["name"])]
-    def is_single_or_ep(item: dict) -> bool:
-        return str(item.get("type") or "").casefold() in {"single", "ep"} or bool(
-            SINGLE_EP_RE.search(item["name"])
-        )
-
+    threshold = popularity_threshold(entries)
+    filtered = [
+        item for item in entries
+        if item["playcount"] >= threshold and not JUNK_ALBUM_RE.search(item["name"])
+    ]
     studios = [item for item in filtered if not is_single_or_ep(item)][:studio_limit]
     singles = [item for item in filtered if is_single_or_ep(item)]
     return studios, singles
-
-
-def _tracks_from_album(album: dict) -> list[str]:
-    tracks = album.get("tracks", {}).get("track", [])
-    if isinstance(tracks, dict):
-        tracks = [tracks]
-    return [track.get("name", "") for track in tracks if track.get("name")]
 
 
 def split_artist_credit(value: str | list[str]) -> list[str]:
@@ -672,20 +681,7 @@ def split_artist_credit(value: str | list[str]) -> list[str]:
     return result
 
 
-def _lastfm_track_artists(album: dict, fallback: str) -> list[list[str]]:
-    tracks = album.get("tracks", {}).get("track", [])
-    if isinstance(tracks, dict):
-        tracks = [tracks]
-    result = []
-    for track in tracks:
-        credit = track.get("artist") or fallback
-        if isinstance(credit, dict):
-            credit = credit.get("name") or fallback
-        result.append(split_artist_credit(str(credit)))
-    return result
-
-
-def album_info(artist: str, album: str, api_key: str, delay: float = 0) -> dict:
+def album_info(artist: str, album: str, delay: float = 0) -> dict:
     mb_info = musicbrainz_album_info(artist, album)
     if delay:
         time.sleep(delay)
@@ -921,12 +917,11 @@ def _tracklist_similarity(left: list[str], right: list[str]) -> float:
 def verified_album_info(
     artist: str,
     album: str,
-    api_key: str,
     delay: float = 0,
     preferred_source: str | None = None,
 ) -> dict:
     """Prefer catalog consensus, but allow one exact catalog as a fallback."""
-    info = album_info(artist, album, api_key, delay)
+    info = album_info(artist, album, delay)
     itunes = itunes_album_info(info.get("artist") or artist, info.get("name") or album)
     deezer = deezer_album_info(info.get("artist") or artist, info.get("name") or album)
     fourwords = fourwords_album_info(info.get("artist") or artist, info.get("name") or album)
@@ -947,7 +942,7 @@ def verified_album_info(
     })
     catalogs = {name: tracks for name, tracks in catalogs.items() if tracks}
 
-    priority = ("lastfm", "deezer", "itunes", "musicbrainz", "fourwords")
+    priority = ("deezer", "itunes", "musicbrainz", "fourwords")
     info["catalog_choices"] = {
         source: catalogs[source] for source in priority if source in catalogs
     }
@@ -958,7 +953,7 @@ def verified_album_info(
     selected_source = ""
 
     if preferred_source and preferred_source.casefold() == "artist-top-tracks":
-        top_tracks = artist_top_tracks(info.get("artist") or artist, api_key)
+        top_tracks = artist_top_tracks(info.get("artist") or artist)
         if not top_tracks:
             info["tracks"] = []
             info["error"] = f"no top tracks found for {info.get('artist') or artist!r}"
@@ -1025,7 +1020,7 @@ def verified_album_info(
             return info
         elif not consensus:
             top_tracks = (
-                artist_top_tracks(info.get("artist") or artist, api_key)
+                artist_top_tracks(info.get("artist") or artist)
                 if _COMPILATION_ALBUM_RE.search(album)
                 else []
             )
@@ -1065,7 +1060,7 @@ def verified_album_info(
         track_durations.append(duration)
     info["track_durations"] = track_durations
     track_artists = []
-    artist_priority = ("musicbrainz", "itunes", "deezer", "lastfm", "fourwords")
+    artist_priority = ("musicbrainz", "itunes", "deezer", "fourwords")
     for track_title in info["tracks"]:
         credits = []
         for source in artist_priority:
@@ -1088,7 +1083,7 @@ def verified_album_info(
     return info
 
 
-def track_info(artist: str, title: str, api_key: str, delay: float = 0) -> dict:
+def track_info(artist: str, title: str, delay: float = 0) -> dict:
     resolved = resolve_track_metadata([artist], title)
     if delay:
         time.sleep(delay)

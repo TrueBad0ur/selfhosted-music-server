@@ -54,8 +54,6 @@ cp .env.example .env
 ```env
 NAVIDROME_USER=admin
 NAVIDROME_PASSWORD=yourpassword
-LASTFM_APIKEY=your_key
-LASTFM_SECRET=your_secret
 POSTGRES_PASSWORD=yourdbpassword
 ```
 
@@ -160,12 +158,9 @@ Use the same `application/docker-compose.yml` but remove the `audiomuse-flask`, 
 
 In Navidrome plugin settings, point the AudioMuse-AI URL to the AI machine: `http://<AI_MACHINE_IP>:8000`
 
-`.env` only needs:
-```env
-LASTFM_APIKEY=your_key
-LASTFM_SECRET=your_secret
-```
-Plus the `GOOGLE_OAUTH_*`/`OAUTH2_PROXY_COOKIE_SECRET` vars from `.env.example` if running the Web UI stack.
+`.env` only needs the Navidrome credentials (`NAVIDROME_USER`,
+`NAVIDROME_PASSWORD`). Add the `GOOGLE_OAUTH_*`/`OAUTH2_PROXY_COOKIE_SECRET`
+vars from `.env.example` if running the Web UI stack.
 
 ### AI machine
 
@@ -277,18 +272,11 @@ cd prepare && docker compose build && docker compose run --rm prepare /music
 
 ### Missing track download
 
-When `--fix` is passed and the metadata catalogs report a missing track, the script downloads it automatically after scanning all albums:
+`--fix` reports missing tracks but never downloads them. Use the Web UI's
+missing-track analysis and **Fill** actions, or `download_music.py`, to fetch
+them; re-run `--fix` afterwards to apply corrected track numbers.
 
-```
-[DOWNLOAD] Downloading 2 missing track(s)...
-  → Порнофильмы — Это пройдёт
-  → Порнофильмы — Доброе сердце
-[DOWNLOAD] Done.
-```
-
-Renumbering for that album is deferred — re-run `--fix` after the download to apply correct track numbers.
-
-Bonus/live/remix/acoustic tracks are never downloaded (flagged as `[MISSING/BONUS]`).
+Bonus/live/remix/acoustic tracks are not downloaded (flagged as `[MISSING/BONUS]`).
 
 ### Downloading new albums
 
@@ -536,13 +524,15 @@ docker compose start navidrome
 
 ### Clean up stale DB entries
 
-After metadata fixes Navidrome may retain stale records (duplicate paths, wrong album groupings). Run from `application/`:
+After metadata fixes Navidrome may retain duplicate `(path, folder_id)` rows.
+Use the Web UI **Catalog dupes** action, or from `prepare/`:
 
 ```bash
-python3 scripts/cleanup_db.py
+docker compose run --rm prepare /music --navidrome-dupes-only
 ```
 
-Removes: duplicate paths, entries with wrong `album_artist`, orphaned album records, missing-file entries. Then trigger **Scan** in Navidrome.
+The CLI checks the live database read-only; add `--fix` to remove duplicate rows
+and trigger a rescan.
 
 ### Rebuild library database
 
@@ -594,5 +584,3 @@ Requires AVX2. In Proxmox: VM → Hardware → Processors → CPU type: `host`.
 | `POSTGRES_PASSWORD` | DB password (default: `audiomusepassword`) |
 | `AI_MODEL_PROVIDER` | `NONE`, `OLLAMA`, `OPENAI`, `GEMINI`, `MISTRAL` |
 | `CLAP_ENABLED` | Text search, requires AVX2 (default: `true`) |
-| `LASTFM_APIKEY` | Last.fm API key (Navidrome integration) |
-| `LASTFM_SECRET` | Last.fm API secret (Navidrome integration) |
