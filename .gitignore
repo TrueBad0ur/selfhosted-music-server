@@ -2,6 +2,10 @@
 .env
 CLAUDE.md
 
+# Local deployment overrides
+application/docker-compose.override.yml
+application/oauth2-allowed-emails.txt
+
 # Python
 __pycache__/
 *.pyc
