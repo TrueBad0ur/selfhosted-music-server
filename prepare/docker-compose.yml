@@ -4,9 +4,11 @@ services:
     user: "1000:1000"
     env_file:
       - ../application/.env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       MUSIC_DIR: /music
-      NAVIDROME_URL: http://192.0.2.1:4533
+      NAVIDROME_URL: http://host.docker.internal:4533
       NAVIDROME_DB_PATH: /navidrome_data/navidrome.db
       YTDLP_COOKIES_FILE: /run/secrets/youtube-cookies.txt
     volumes:

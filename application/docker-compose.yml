@@ -16,11 +16,11 @@ services:
       ND_LOGLEVEL: info
       ND_CACHEFOLDER: /cache
       ND_DEFAULTTHEME: Spotify-ish
-      ND_UIWELCOMEMESSAGE: "Welcome to music.kubehomelab.space"
+      ND_UIWELCOMEMESSAGE: "Welcome to music.truebad0ur.space"
       ND_MUSICBRAINZ_ENABLED: "true"
       ND_MUSICBRAINZ_SERVER: "https://musicbrainz.org"
       ND_MUSICBRAINZ_COVERART_ENABLED: "true"
-      ND_MUSICBRAINZ_USERAGENT: "Navidrome/0.52 (https://music.kubehomelab.space)"
+      ND_MUSICBRAINZ_USERAGENT: "Navidrome/0.52 (https://music.truebad0ur.space)"
       ND_PLUGINS_ENABLED: true
       ND_PLUGINS_AUTORELOAD: true
       ND_AGENTS: "audiomuseai,spotify,deezer"

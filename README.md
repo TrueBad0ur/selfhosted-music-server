@@ -14,12 +14,26 @@ Self-hosted music server based on [Navidrome](https://www.navidrome.org/) with [
 ```
 .
 ├── application/
+│   ├── docker-compose.yml   # Navidrome + AudioMuse-AI + nginx + oauth2-proxy + web
+│   ├── docker-compose.override.yml # local-only: oauth2 4180 + email allowlist
+│   ├── oauth2-allowed-emails.txt   # local-only SSO allowlist
+│   ├── .env                 # local secrets/config (gitignored)
 │   ├── web/                 # Flask web UI (search/download/library/cleanup) at /tools/
-│   └── ...                  # Docker stack (Navidrome + AudioMuse-AI)
+│   ├── nginx/               # proxy config + injected SSO scripts/assets
+│   ├── scripts/             # Yandex Cloud S3 sync
+│   ├── audiomuse-patch/     # patched AudioMuse-AI image
+│   ├── data/                # Navidrome DB + plugins (audiomuseai.ndp)
+│   ├── incoming/            # staged uploads before publish
+│   └── music/               # music library (MUSIC_DIR, not in git)
 └── prepare/                 # Metadata checker, fixer, and downloader (single Docker image)
     ├── app/                 # All Python source
-    └── tests/                # unittest suite
+    └── tests/               # unittest suite
 ```
+
+Everything is developed and deployed directly in this checkout on the server
+(`/path/to/selfhosted-music-server`) — there is no separate local mirror.
+Host layout: `~/services/<name>/` runs services, `~/repos/` holds source repos/archives,
+`~/spaces/` holds personal data.
 
 ---
 
@@ -29,6 +43,7 @@ Self-hosted music server based on [Navidrome](https://www.navidrome.org/) with [
 
 ```bash
 cd prepare
+cp .env.example .env   # first time only: set MUSIC_DIR=/path/to/your/music
 docker compose run --rm prepare /music --download-album "Rammstein" "Mutter"
 ```
 
@@ -38,7 +53,6 @@ See [Downloading Music](#downloading-music--download_musicpy) for full details.
 
 ```bash
 cd prepare
-cp .env.example .env   # set MUSIC_DIR=/path/to/your/music
 docker compose run --rm prepare /music         # dry-run
 docker compose run --rm prepare /music --fix   # apply fixes
 ```
@@ -50,7 +64,8 @@ cd application
 cp .env.example .env
 ```
 
-`.env`:
+`.env` (the SSO-gated `/tools/` UI additionally needs `GOOGLE_OAUTH_CLIENT_ID`,
+`GOOGLE_OAUTH_CLIENT_SECRET` and `OAUTH2_PROXY_COOKIE_SECRET` — see `.env.example`):
 ```env
 NAVIDROME_USER=admin
 NAVIDROME_PASSWORD=yourpassword
@@ -75,6 +90,10 @@ cd application
 | nginx (front proxy) | 8082 | Entry point for `/tools/` Web UI + Google-SSO-gated Navidrome |
 | Web UI (`web`) | — | Internal only, reached as `web:8091` through nginx at `/tools/` |
 
+The live deployment also loads `application/docker-compose.override.yml` (local, untracked):
+it publishes oauth2-proxy on `192.0.2.1:4180` (shared with collab-hub) and restricts SSO
+sign-in to `application/oauth2-allowed-emails.txt`.
+
 ### 6. Configure plugin in Navidrome
 
 **Settings → Plugins → AudioMuse-AI** → enable → URL: `http://audiomuse-flask:8000`
@@ -90,7 +109,8 @@ cd application
 
 ### Analysis & Clustering Parameters
 
-Open `http://<server>:8000` to configure. Values below are tested on a ~6500 track library.
+Open `http://<server>:8000` to configure. Values below were tuned on a ~6.5k-track
+library; the current library is ~21.6k tracks, so expect to re-tune playlist counts.
 
 **Analysis Parameters**
 
@@ -104,7 +124,7 @@ Open `http://<server>:8000` to configure. Values below are tested on a ~6500 tra
 | Parameter | Value | Notes |
 |---|---|---|
 | Clustering Algorithm | K-Means | most stable for 5k+ tracks |
-| TOP Playlist Number | 20 | ~330 tracks/playlist |
+| TOP Playlist Number | 20 | 20 playlists total |
 | Clustering Runs | 10 | quality/speed balance |
 | Max Distance | 0.65 | similarity radius |
 | Max Songs Per Cluster | 0 | unlimited |
@@ -134,7 +154,6 @@ Open `http://<server>:8000` to configure. Values below are tested on a ~6500 tra
 | Max Clusters | 50 |
 
 > After changing clustering parameters re-run **Clustering** (Analysis not needed).
-> If mixes are too diverse
 
 > **CLAP** (Contrastive Language-Audio Pretraining) — Microsoft neural model that semantically
 > understands audio content. With CLAP, clustering is based on actual sound rather than just
@@ -148,7 +167,8 @@ Open `http://<server>:8000` to configure. Values below are tested on a ~6500 tra
 
 ## External Setup
 
-When Navidrome and AudioMuse-AI run on separate machines.
+The current deployment is a single host; this section is kept for an optional split of
+Navidrome and AudioMuse-AI across machines.
 
 > **Proxmox:** AudioMuse-AI requires AVX2 — set VM CPU type to `host` in Hardware → Processors.
 
@@ -166,9 +186,14 @@ vars from `.env.example` if running the Web UI stack.
 
 Use the same `application/docker-compose.yml` but remove `navidrome`, `nginx`, `oauth2-proxy`, and `web` — keep only `audiomuse-flask`, `audiomuse-worker`, `redis`, and `postgres`.
 
-Set `NAVIDROME_URL` to point at the music machine:
+`NAVIDROME_URL` is hardcoded per service in `docker-compose.yml` — change it in both
+`audiomuse-flask` and `audiomuse-worker` to point at the music machine:
+```yaml
+NAVIDROME_URL: "http://192.168.1.XXX:4533"
+```
+
+`.env` still provides the credentials and model settings:
 ```env
-NAVIDROME_HOST=192.168.1.XXX
 NAVIDROME_USER=admin
 NAVIDROME_PASSWORD=yourpassword
 POSTGRES_PASSWORD=yourdbpassword
@@ -187,10 +212,16 @@ docker compose build && docker compose up -d
 
 [TrueBad0ur/tempo](https://github.com/TrueBad0ur/tempo) is a personal fork of the (now
 unmaintained) [CappielloAntonio/tempo](https://github.com/CappielloAntonio/tempo) Subsonic
-client. The only change: a 4th **Web** button in the bottom nav, next to Home/Library/
-Download, that opens `<your-server-address>/tools/` (the library web UI in `application/web/`)
-in a Chrome Custom Tab — no server address is hardcoded, it reuses whatever server is already
-configured in the app. See that repo's `BUILDING.md` for how to build and sign it.
+client. Changes are all server-integration oriented:
+
+- a 4th **Web** button in the bottom nav, next to Home/Library/Download, that opens
+  `<your-server-address>/tools/` in a Trusted Web Activity (falls back to a plain Custom
+  Tab when Digital Asset Links don't verify) — no server address is hardcoded
+- **Sign in with Google** on the server-signup screen: `<server>/oauth2/start` → the Web UI's
+  `/tools/oauth-handoff` → `tempo://oauth-callback` with a Navidrome Subsonic token/salt,
+  so the user never types a password
+
+See that repo's `BUILDING.md` for how to build and sign it.
 
 ---
 
@@ -199,9 +230,10 @@ configured in the app. See that repo's `BUILDING.md` for how to build and sign i
 A small Flask app (`application/web/web.py` + `static/index.html`) served at `/tools/`, behind
 the same Google SSO as the rest of the stack. Tabs:
 
-- **Search** — search an artist, browse their popular albums (MusicBrainz + Deezer), download any of them.
-- **Library** — browse what's already on disk; per-album "check missing" against the catalog and
-  fill in gaps.
+- **Search** — search an artist, browse their popular albums (MusicBrainz, Deezer, iTunes,
+  4words), download any of them.
+- **Library** — browse what's already on disk; per-album "check missing" against the catalog,
+  fill in gaps, and preview/replace an individual track's source.
 - **Downloads** — live log of running/finished download jobs.
 - **Cleanup** — run `prepare_music.py` preview/fix from the browser, plus a **Navidrome catalog
   duplicates** panel (see below).
@@ -246,8 +278,9 @@ Checks and fixes common metadata issues before adding tracks to Navidrome.
 | Junk ID3 frames (COMM spam, USLT embedded lyrics, TPOS disc number) | Deletes frames |
 | Variant filenames (duplicate with `(1)` suffix etc.) | Flags for manual review |
 | Duplicate tracks in album (same title slug, different file) | Keeps better quality (format → bitrate), deletes worse |
+| Mixed-format album (mp3 + flac in one folder) | Transcodes to the best available format |
 | Wrong track numbers (validated against catalog tracklists) | Renumbers from catalog order |
-| Missing tracks (in catalog tracklist but not on disk) | Downloads automatically on `--fix` |
+| Missing tracks (in catalog tracklist but not on disk) | Reports `[MISSING]`; fetch via the Web UI or downloader, then re-run `--fix` |
 | Bonus/live/remix tracks missing from catalogs | Flagged as `[MISSING/BONUS]`, not downloaded |
 
 > **USLT** (embedded lyrics) always indicates a lyric-video yt-dlp download — verify the audio content.
@@ -263,6 +296,10 @@ docker compose run --rm prepare /music --fix             # apply all fixes
 docker compose run --rm prepare /music --fix --encoding-only
 docker compose run --rm prepare /music --fix --artists-only
 docker compose run --rm prepare /music --fix --album-only
+docker compose run --rm prepare /music --fix --formats-only
+docker compose run --rm prepare /music --fix --tracknums-only
+docker compose run --rm prepare /music --fix --singles-only
+docker compose run --rm prepare /music --fix --variants-only
 ```
 
 After editing `prepare_music.py`, rebuild:
@@ -328,10 +365,11 @@ Effects: `album` is forced to the folder name (like the built-in `EXCLUDE_DIRS` 
 ```
 music/
 ├── Artist/
-│   └── Album/
-│       └── track.mp3    →  album=Album, albumartist=Artist
+│   ├── Album/
+│   │   └── track.mp3    →  album=Album, albumartist=Artist
+│   └── Singles/         ← transient: --fix dissolves it into Artist/TrackName/
 ├── All/                 ← playlist folder
-└── Singles/             ← tracks with no identified album
+└── SomeCollection/      ← .playlist-marked loose singles collection
 ```
 
 Tracks in playlist folders get `album` forced to the folder name to avoid polluting real albums. To add more playlist folders edit `EXCLUDE_DIRS` in `prepare/app/common.py`.
@@ -344,48 +382,47 @@ Downloads tracks from YouTube via [yt-dlp](https://github.com/yt-dlp/yt-dlp), us
 
 ### Prerequisites
 
-```bash
-pip install yt-dlp mutagen
-apt install ffmpeg   # required by yt-dlp for audio conversion
-```
-
-If `yt-dlp` is installed to `~/.local/bin`, add it to PATH:
-```bash
-export PATH=$PATH:~/.local/bin
-```
+The supported way to run the downloader is the prepare Docker image — it already contains
+Python 3.12, yt-dlp, ffmpeg, and mutagen. Running `python3 prepare/app/download_music.py`
+directly also works if those are installed locally, but that is not the deployment path.
 
 ### Setup
 
-```bash
-cd prepare/download_music
-cp .env.example .env
-```
-
-No metadata API key is required. MusicBrainz and Cover Art Archive are the canonical sources; Deezer, iTunes, and 4words provide ranking and independent verification.
+`prepare/.env` already contains `MUSIC_DIR`; no metadata API key is required. MusicBrainz and
+Cover Art Archive are the canonical sources; Deezer, iTunes, and 4words provide ranking and
+independent verification.
 
 ### Usage
 
+From `prepare/`, define a helper that runs the downloader inside the container (all examples
+below assume it):
+
+```bash
+cd /path/to/selfhosted-music-server/prepare
+dm() { docker compose run --rm --entrypoint python3 prepare download_music.py "$@"; }
+```
+
 ```bash
 # List all albums for an artist
-python3 download_music.py --artist "Rammstein" --list-albums
+dm --artist "Rammstein"
 
 # Download a full album (auto-creates music/Artist/Year - Album/ folder)
-python3 download_music.py --album "Rammstein" "Mutter" --out /music
+dm --album "Rammstein" "Mutter" --out /music
 
 # Download into an exact folder (skips tracks already present)
-python3 download_music.py --album "Rammstein" "Mutter" --dest /music/Rammstein/Mutter
+dm --album "Rammstein" "Mutter" --dest /music/Rammstein/Mutter
 
 # Download a single track into a folder
-python3 download_music.py --track "Rammstein" "Du hast" --out /music/Rammstein/Mutter
+dm --track "Rammstein" "Du hast" --out /music/Rammstein/Mutter
 
 # Dry-run — show what would be downloaded without doing anything
-python3 download_music.py --album "Rammstein" "Mutter" --dest /music/Rammstein/Mutter --dry-run
+dm --album "Rammstein" "Mutter" --dest /music/Rammstein/Mutter --dry-run
 
 # Publish whatever tracks succeed even if some fail, instead of discarding the whole album
-python3 download_music.py --album "Rammstein" "Mutter" --out /music --allow-partial
+dm --album "Rammstein" "Mutter" --out /music --allow-partial
 
 # Pick a specific catalog when sources disagree on the tracklist
-python3 download_music.py --album "Rammstein" "Mutter" --out /music --catalog-source musicbrainz
+dm --album "Rammstein" "Mutter" --out /music --catalog-source musicbrainz
 ```
 
 ### How it works
@@ -405,7 +442,8 @@ cd prepare
 docker compose run --rm prepare /music --fix
 ```
 
-Then trigger a rescan in Navidrome (Settings → Scan Library), or via API:
+The prepare/Web UI download paths request a rescan automatically. If you need one manually
+(Settings → Scan Library), or via API:
 ```bash
 curl "http://localhost:4533/rest/startScan?u=admin&p=PASSWORD&v=1.16.1&c=myapp&f=json"
 ```
@@ -428,7 +466,9 @@ A track is skipped if a file whose name (after stripping the `Artist - ` prefix)
 ### Known limitations
 
 - YouTube search may not find very obscure tracks or ones with unusual titles
-- Tracks longer than 10 minutes are filtered out (catches full-album uploads misidentified as singles) — this can miss legitimate long tracks like live recordings
+- When the catalog has no expected duration, candidates longer than 10 minutes are filtered out
+  (catches full-album uploads misidentified as singles) — this can miss legitimate long tracks
+  like live recordings
 - The script downloads one track at a time sequentially (no parallel downloads)
 - Kanji-titled tracks with no katakana and no candidate on the artist's own YouTube "Topic" channel can't be matched at all (no kanji→romaji dictionary) — those need a manual `--catalog-source` retry or are simply unavailable under a matchable title
 
@@ -445,7 +485,7 @@ docker compose run --rm prepare /music --download-album "Rammstein" "Mutter"
 
 ## Yandex Cloud S3 Sync
 
-`scripts/sync.sh` syncs the music library to Yandex Cloud Object Storage (ICE storage class) using `rclone`. Syncs directory by directory to keep memory usage low.
+`application/scripts/sync.sh` syncs the music library to Yandex Cloud Object Storage (ICE storage class) using `rclone`. Syncs directory by directory to keep memory usage low.
 
 ### Setup
 
@@ -469,28 +509,29 @@ rclone lsd yandex:   # verify access
 ```
 
 ```bash
-cp scripts/sync.conf.example scripts/sync.conf
-nano scripts/sync.conf
+cd /path/to/selfhosted-music-server
+cp application/scripts/sync.conf.example application/scripts/sync.conf
+nano application/scripts/sync.conf
 ```
 
 ```bash
-LOGFILE="/home/user/navidrome/application/logs/s3_sync-$(date).log"
+LOGFILE="/path/to/selfhosted-music-server/application/logs/s3_sync-$(date).log"
 RCLONE="/usr/bin/rclone"
 REMOTE="yandex"
 BUCKET="bucket-name"
-SRC="/home/user/navidrome/application/music/"
+SRC="/path/to/selfhosted-music-server/application/music/"
 ```
 
 ### Run
 
 ```bash
-bash scripts/sync.sh
+bash application/scripts/sync.sh
 ```
 
 Cron (as user):
 ```bash
 crontab -e
-0 10 * * 3 /home/user/navidrome/application/scripts/sync.sh
+0 10 * * 3 /path/to/selfhosted-music-server/application/scripts/sync.sh
 ```
 
 Page cache flush (as root):
@@ -531,8 +572,8 @@ Use the Web UI **Catalog dupes** action, or from `prepare/`:
 docker compose run --rm prepare /music --navidrome-dupes-only
 ```
 
-The CLI checks the live database read-only; add `--fix` to remove duplicate rows
-and trigger a rescan.
+The CLI checks the live database read-only; add `--fix` to remove duplicate rows.
+Trigger a rescan separately afterwards (the Web UI button does both).
 
 ### Rebuild library database
 
@@ -540,7 +581,7 @@ If cleanup isn't enough — full reindex:
 
 ```bash
 docker compose stop navidrome
-rm ./data/navidrome.db
+rm -f ./data/navidrome.db ./data/navidrome.db-wal ./data/navidrome.db-shm
 docker compose start navidrome
 ```
 
@@ -580,7 +621,16 @@ Requires AVX2. In Proxmox: VM → Hardware → Processors → CPU type: `host`.
 |---|---|
 | `NAVIDROME_USER` | Navidrome username |
 | `NAVIDROME_PASSWORD` | Navidrome password |
-| `NAVIDROME_HOST` | IP of Navidrome machine (external setup only) |
 | `POSTGRES_PASSWORD` | DB password (default: `audiomusepassword`) |
 | `AI_MODEL_PROVIDER` | `NONE`, `OLLAMA`, `OPENAI`, `GEMINI`, `MISTRAL` |
-| `CLAP_ENABLED` | Text search, requires AVX2 (default: `true`) |
+| `CLAP_ENABLED` | Audio-embedding clustering, requires AVX2 (default: `true`) |
+| `GOOGLE_OAUTH_CLIENT_ID` | Google OAuth client for the SSO proxy |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | Google OAuth client secret |
+| `OAUTH2_PROXY_COOKIE_SECRET` | oauth2-proxy cookie encryption key |
+| `MAX_UPLOAD_BYTES` | Web UI upload limit in bytes (default 2 GB) |
+| `YTDLP_COOKIES_HOST_PATH` | Host path to a cookies.txt for YouTube bot checks |
+| `AUDIOMUSE_USER` / `AUDIOMUSE_PASSWORD` | AudioMuse-AI basic auth (blank disables) |
+| `API_TOKEN` / `JWT_SECRET` | AudioMuse-AI API token / JWT signing key |
+
+`NAVIDROME_URL` is not an `.env` variable: it is set per service in `docker-compose.yml`
+(`http://navidrome:4533` for the local stack, the music machine's IP in the external setup).
