@@ -15,8 +15,6 @@ Self-hosted music server based on [Navidrome](https://www.navidrome.org/) with [
 .
 ├── application/
 │   ├── docker-compose.yml   # Navidrome + AudioMuse-AI + nginx + oauth2-proxy + web
-│   ├── docker-compose.override.yml # local-only: oauth2 4180 + email allowlist
-│   ├── oauth2-allowed-emails.txt   # local-only SSO allowlist
 │   ├── .env                 # local secrets/config (gitignored)
 │   ├── web/                 # Flask web UI (search/download/library/cleanup) at /tools/
 │   ├── nginx/               # proxy config + injected SSO scripts/assets
@@ -29,11 +27,6 @@ Self-hosted music server based on [Navidrome](https://www.navidrome.org/) with [
     ├── app/                 # All Python source
     └── tests/               # unittest suite
 ```
-
-Everything is developed and deployed directly in this checkout on the server
-(`/path/to/selfhosted-music-server`) — there is no separate local mirror.
-Host layout: `~/services/<name>/` runs services, `~/repos/` holds source repos/archives,
-`~/spaces/` holds personal data.
 
 ---
 
@@ -89,10 +82,6 @@ cd application
 | AudioMuse-AI | 8000 | |
 | nginx (front proxy) | 8082 | Entry point for `/tools/` Web UI + Google-SSO-gated Navidrome |
 | Web UI (`web`) | — | Internal only, reached as `web:8091` through nginx at `/tools/` |
-
-The live deployment also loads `application/docker-compose.override.yml` (local, untracked):
-it publishes oauth2-proxy on `192.0.2.1:4180` (shared with collab-hub) and restricts SSO
-sign-in to `application/oauth2-allowed-emails.txt`.
 
 ### 6. Configure plugin in Navidrome
 
@@ -398,7 +387,7 @@ From `prepare/`, define a helper that runs the downloader inside the container (
 below assume it):
 
 ```bash
-cd /path/to/selfhosted-music-server/prepare
+cd prepare
 dm() { docker compose run --rm --entrypoint python3 prepare download_music.py "$@"; }
 ```
 
@@ -621,6 +610,7 @@ Requires AVX2. In Proxmox: VM → Hardware → Processors → CPU type: `host`.
 |---|---|
 | `NAVIDROME_USER` | Navidrome username |
 | `NAVIDROME_PASSWORD` | Navidrome password |
+| `DOCKER_DNS` | DNS resolver for the Navidrome container (default `1.1.1.1`) |
 | `POSTGRES_PASSWORD` | DB password (default: `audiomusepassword`) |
 | `AI_MODEL_PROVIDER` | `NONE`, `OLLAMA`, `OPENAI`, `GEMINI`, `MISTRAL` |
 | `CLAP_ENABLED` | Audio-embedding clustering, requires AVX2 (default: `true`) |
