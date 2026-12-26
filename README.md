@@ -14,7 +14,7 @@ Self-hosted music server based on [Navidrome](https://www.navidrome.org/) with [
 ```
 .
 ├── application/
-│   ├── docker-compose.yml   # Navidrome + AudioMuse-AI + nginx + oauth2-proxy + web
+│   ├── docker-compose.yml   # Navidrome + AudioMuse-AI + nginx + web (Authentik SSO via NPM)
 │   ├── .env                 # local secrets/config (gitignored)
 │   ├── web/                 # Flask web UI (search/download/library/cleanup) at /tools/
 │   ├── nginx/               # proxy config + injected SSO scripts/assets
@@ -57,8 +57,8 @@ cd application
 cp .env.example .env
 ```
 
-`.env` (the SSO-gated `/tools/` UI additionally needs `GOOGLE_OAUTH_CLIENT_ID`,
-`GOOGLE_OAUTH_CLIENT_SECRET` and `OAUTH2_PROXY_COOKIE_SECRET` — see `.env.example`):
+`.env` (the SSO-gated `/tools/` UI additionally needs `MUSIC_PROXY_AUTH_SECRET`,
+matching the value configured in the Authentik-aware reverse proxy — see `.env.example`):
 ```env
 NAVIDROME_USER=admin
 NAVIDROME_PASSWORD=yourpassword
@@ -80,8 +80,21 @@ cd application
 |---|---|---|
 | Navidrome | 4533 | Also reachable directly, bypassing nginx/SSO |
 | AudioMuse-AI | 8000 | |
-| nginx (front proxy) | 8082 | Entry point for `/tools/` Web UI + Google-SSO-gated Navidrome |
+| nginx (front proxy) | 8082 | Entry point for `/tools/` Web UI + Authentik-SSO-gated Navidrome |
 | Web UI (`web`) | — | Internal only, reached as `web:8091` through nginx at `/tools/` |
+
+### Authentication
+
+The stack has no OAuth client of its own. Browser access is forward-authenticated by
+**Authentik** in the reverse proxy, which sends `X-Authentik-*` headers together with
+`X-MUSIC-Proxy-Secret`. `music_nginx` trusts the email only when that secret matches
+`MUSIC_PROXY_AUTH_SECRET`, then passes it to Navidrome as `Remote-User`; without a match
+the request is treated as unauthenticated. `/rest/*` bypasses SSO for Subsonic clients,
+and Navidrome's local `admin` login remains break-glass. `/tools/*` requires an Authentik
+identity: page loads redirect to `/`, while background API calls get a bare 401.
+`/oauth2/start` is a compatibility redirect to the Authentik outpost
+(`/outpost.goauthentik.io/start`) for existing Tempo builds; logout goes through
+`/outpost.goauthentik.io/sign_out`.
 
 ### 6. Configure plugin in Navidrome
 
@@ -163,17 +176,18 @@ Navidrome and AudioMuse-AI across machines.
 
 ### Music machine
 
-Use the same `application/docker-compose.yml` but remove the `audiomuse-flask`, `audiomuse-worker`, `redis`, and `postgres` services — keep `navidrome`, plus `nginx`/`oauth2-proxy`/`web` if you want the Google-SSO-gated `/tools/` Web UI (see [Web UI](#web-ui--applicationweb) below; drop all three if you don't need it and just want plain Navidrome).
+Use the same `application/docker-compose.yml` but remove the `audiomuse-flask`, `audiomuse-worker`, `redis`, and `postgres` services — keep `navidrome`, plus `nginx`/`web` if you want the Authentik-SSO-gated `/tools/` Web UI (see [Web UI](#web-ui--applicationweb) below; drop all three if you don't need it and just want plain Navidrome).
 
 In Navidrome plugin settings, point the AudioMuse-AI URL to the AI machine: `http://<AI_MACHINE_IP>:8000`
 
 `.env` only needs the Navidrome credentials (`NAVIDROME_USER`,
-`NAVIDROME_PASSWORD`). Add the `GOOGLE_OAUTH_*`/`OAUTH2_PROXY_COOKIE_SECRET`
-vars from `.env.example` if running the Web UI stack.
+`NAVIDROME_PASSWORD`). Add `MUSIC_PROXY_AUTH_SECRET` from `.env.example` if
+running the Web UI stack; NPM injects `X-MUSIC-Proxy-Secret` and the
+`X-Authentik-*` headers after Authentik authentication.
 
 ### AI machine
 
-Use the same `application/docker-compose.yml` but remove `navidrome`, `nginx`, `oauth2-proxy`, and `web` — keep only `audiomuse-flask`, `audiomuse-worker`, `redis`, and `postgres`.
+Use the same `application/docker-compose.yml` but remove `navidrome`, `nginx`, and `web` — keep only `audiomuse-flask`, `audiomuse-worker`, `redis`, and `postgres`.
 
 `NAVIDROME_URL` is hardcoded per service in `docker-compose.yml` — change it in both
 `audiomuse-flask` and `audiomuse-worker` to point at the music machine:
@@ -206,7 +220,7 @@ client. Changes are all server-integration oriented:
 - a 4th **Web** button in the bottom nav, next to Home/Library/Download, that opens
   `<your-server-address>/tools/` in a Trusted Web Activity (falls back to a plain Custom
   Tab when Digital Asset Links don't verify) — no server address is hardcoded
-- **Sign in with Google** on the server-signup screen: `<server>/oauth2/start` → the Web UI's
+- **Sign in with Google** on the server-signup screen: `<server>/oauth2/start` (compatibility redirect to `/outpost.goauthentik.io/start`) → the Web UI's
   `/tools/oauth-handoff` → `tempo://oauth-callback` with a Navidrome Subsonic token/salt,
   so the user never types a password
 
@@ -217,7 +231,7 @@ See that repo's `BUILDING.md` for how to build and sign it.
 ## Web UI — application/web/
 
 A small Flask app (`application/web/web.py` + `static/index.html`) served at `/tools/`, behind
-the same Google SSO as the rest of the stack. Tabs:
+the same Authentik SSO as the rest of the stack. Tabs:
 
 - **Search** — search an artist, browse their popular albums (MusicBrainz, Deezer, iTunes,
   4words), download any of them.
@@ -614,9 +628,7 @@ Requires AVX2. In Proxmox: VM → Hardware → Processors → CPU type: `host`.
 | `POSTGRES_PASSWORD` | DB password (default: `audiomusepassword`) |
 | `AI_MODEL_PROVIDER` | `NONE`, `OLLAMA`, `OPENAI`, `GEMINI`, `MISTRAL` |
 | `CLAP_ENABLED` | Audio-embedding clustering, requires AVX2 (default: `true`) |
-| `GOOGLE_OAUTH_CLIENT_ID` | Google OAuth client for the SSO proxy |
-| `GOOGLE_OAUTH_CLIENT_SECRET` | Google OAuth client secret |
-| `OAUTH2_PROXY_COOKIE_SECRET` | oauth2-proxy cookie encryption key |
+| `MUSIC_PROXY_AUTH_SECRET` | shared secret between NPM and nginx for Authentik `X-Authentik-*` headers (`X-MUSIC-Proxy-Secret`) |
 | `MAX_UPLOAD_BYTES` | Web UI upload limit in bytes (default 2 GB) |
 | `YTDLP_COOKIES_HOST_PATH` | Host path to a cookies.txt for YouTube bot checks |
 | `AUDIOMUSE_USER` / `AUDIOMUSE_PASSWORD` | AudioMuse-AI basic auth (blank disables) |
