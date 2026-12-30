@@ -859,13 +859,13 @@ def album_info(artist: str, album: str, delay: float = 0) -> dict:
     mb_info = musicbrainz_album_info(artist, album)
     if delay:
         time.sleep(delay)
-    tracks = lastfm.get("tracks") or mb_info.get("tracks") or []
+    tracks = mb_info.get("tracks") or lastfm.get("tracks") or []
     return {
-        "name": lastfm.get("name") or mb_info.get("name") or album,
-        "artist": lastfm.get("artist") or mb_info.get("artist") or artist,
+        "name": mb_info.get("name") or lastfm.get("name") or album,
+        "artist": mb_info.get("artist") or lastfm.get("artist") or artist,
         "year": mb_info.get("year") or lastfm.get("year") or "",
         "tracks": tracks,
-        "track_source": "lastfm" if lastfm.get("tracks") else "musicbrainz",
+        "track_source": "musicbrainz" if mb_info.get("tracks") else "lastfm",
         "catalogs": {
             "lastfm": lastfm.get("tracks") or [],
             "musicbrainz": mb_info.get("tracks") or [],
@@ -878,7 +878,7 @@ def album_info(artist: str, album: str, delay: float = 0) -> dict:
             "lastfm": lastfm.get("artists") or [],
             "musicbrainz": mb_info.get("artists") or [],
         },
-        "cover_url": lastfm.get("cover_url") or mb_info.get("cover_url") or "",
+        "cover_url": mb_info.get("cover_url") or lastfm.get("cover_url") or "",
         "error": None if tracks else "no album track listing",
     }
 
@@ -1125,7 +1125,7 @@ def verified_album_info(
     })
     catalogs = {name: tracks for name, tracks in catalogs.items() if tracks}
 
-    priority = ("lastfm", "deezer", "itunes", "musicbrainz", "fourwords")
+    priority = ("deezer", "itunes", "musicbrainz", "lastfm", "fourwords")
     info["catalog_choices"] = {
         source: catalogs[source] for source in priority if source in catalogs
     }
