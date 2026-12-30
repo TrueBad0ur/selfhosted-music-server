@@ -171,3 +171,8 @@ services:
       - postgres
       - navidrome
     restart: unless-stopped
+
+networks:
+  default:
+    driver_opts:
+      com.docker.network.driver.mtu: "1420"

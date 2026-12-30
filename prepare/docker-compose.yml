@@ -21,3 +21,8 @@ services:
       # If the file doesn't exist, Docker mounts an empty dir here instead and
       # download_music.py silently skips --cookies, same as today.
       - ${YTDLP_COOKIES_HOST_PATH:-../application/youtube-cookies.txt}:/run/secrets/youtube-cookies.txt:ro
+
+networks:
+  default:
+    driver_opts:
+      com.docker.network.driver.mtu: "1420"

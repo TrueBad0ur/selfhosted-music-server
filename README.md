@@ -509,6 +509,12 @@ A track is skipped if a file whose name (after stripping the `Artist - ` prefix)
   like live recordings
 - The script downloads one track at a time sequentially (no parallel downloads)
 - Kanji-titled tracks with no katakana and no candidate on the artist's own YouTube "Topic" channel can't be matched at all (no kanji→romaji dictionary) — those need a manual `--catalog-source` retry or are simply unavailable under a matchable title
+- YouTube uses yt-dlp's default player client; on a 403 media error the downloader retries
+  with `tv_embedded`. Keeping a specific client pinned is fragile because YouTube changes them.
+- SoundCloud tracks that are DRM-protected cannot be downloaded by yt-dlp (it skips them).
+- ZAYCEV.NET's search API currently returns trending results for multi-word queries;
+  single-word queries still work.
+- PESNI.ME is currently unreachable (DNS lookup fails), so that source returns no candidates.
 
 ### Docker
 

@@ -67,7 +67,7 @@ class DownloadTests(unittest.TestCase):
                     )
                 self.assertEqual(command[1], "https://www.youtube.com/watch?v=official-id")
                 self.assertNotIn("--ignore-errors", command)
-                self.assertIn("youtube:player_client=android_vr", command)
+                self.assertNotIn("--extractor-args", command)
                 output = next(item for item in command if "%(id)s.%(ext)s" in item)
                 temp_dir = Path(output).parent
                 (temp_dir / "id.mp3").write_bytes(b"audio")
@@ -194,9 +194,9 @@ class DownloadTests(unittest.TestCase):
             destination = Path(temp) / "Artist - Track.mp3"
 
             def fake_run(command, **kwargs):
-                if "--dump-single-json" in command and command[1].startswith("ytsearch"):
-                    return MagicMock(returncode=0, stdout='{"entries":[]}', stderr="")
-                if "--dump-single-json" in command and command[1].startswith("https://music.youtube.com/search"):
+                if "--dump-single-json" in command and command[1].startswith((
+                    "ytsearch", "https://www.youtube.com/results",
+                )):
                     return MagicMock(returncode=0, stdout='{"entries":[]}', stderr="")
                 if "--dump-single-json" in command and command[1].startswith("scsearch"):
                     return MagicMock(

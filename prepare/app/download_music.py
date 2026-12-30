@@ -11,6 +11,7 @@ import json
 from difflib import SequenceMatcher
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,6 +64,23 @@ _UNREQUESTED_VARIANTS = (
     "sped up", "nightcore", "live", "feat", "trailer", "full album",
     "first two tracks", "medley", "mashup",
 )
+_QUALIFIER_MARKERS = (*_UNREQUESTED_VARIANTS, "mix", "version", "edit", "версия", "акустик")
+
+
+def _strip_nonvariant_parenthetical(value: str) -> str:
+    """Drop a trailing "(...)" note that isn't a variant marker, e.g.
+    "По дороге (посвящается А. С.)" → "По дороге"; keep "(Live)"/"(Remix)"."""
+    while True:
+        match = re.search(r"\s*\(([^)]*)\)\s*$", value)
+        if not match:
+            return value.strip()
+        inner = match.group(1).casefold()
+        if any(
+            re.search(rf"(?<!\w){re.escape(marker)}(?!\w)", inner)
+            for marker in _QUALIFIER_MARKERS
+        ):
+            return value.strip()
+        value = value[:match.start()].strip()
 _CJK_RE = re.compile(r"[぀-ヿ㐀-鿿豈-﫿]")
 _REMASTER_TITLE_RE = re.compile(r"\bremaster(?:ed)?\b", re.IGNORECASE)
 _TRAILING_PAREN_RE = re.compile(r"\s*[\(\[][\d./\-]+[\)\]]\s*$")
@@ -133,6 +151,8 @@ def _youtube_candidate_score(
     alt_artist: str | None = None,
 ) -> float:
     candidate_title = str(candidate.get("title") or "")
+    stripped_title = _strip_nonvariant_parenthetical(title)
+    matching_title = title
     wanted = _title_match_key(title)
     found = _title_match_key(candidate_title)
     artist_keys = title_variants(artist)
@@ -147,6 +167,11 @@ def _youtube_candidate_score(
     found_without_artist = (
         found if found == wanted else found[len(artist_prefix):] if artist_prefix else found
     )
+    if stripped_title != title and found_without_artist != wanted:
+        base_wanted = _title_match_key(stripped_title)
+        if found_without_artist == base_wanted:
+            wanted = base_wanted
+            matching_title = stripped_title
     if not wanted or not found_without_artist:
         return -1
 
@@ -170,7 +195,7 @@ def _youtube_candidate_score(
     if " + " in candidate_title and "+" not in title:
         return -1
 
-    wanted_text = re.sub(r"[^\w]+", " ", title.casefold()).strip()
+    wanted_text = re.sub(r"[^\w]+", " ", matching_title.casefold()).strip()
     found_text = re.sub(r"[^\w]+", " ", candidate_title.casefold()).strip()
     for marker in _UNREQUESTED_VARIANTS:
         pattern = rf"(?<!\w){re.escape(marker)}(?!\w)"
@@ -263,7 +288,7 @@ def check_youtube_access() -> tuple[bool, str]:
     string of oddly-sourced tracks."""
     command = [
         "yt-dlp", "ytsearch1:test", "--dump-json", "--no-warnings",
-        "--extractor-args", "youtube:player_client=android_vr", *_ytdlp_cookies_args(),
+        *_ytdlp_cookies_args(),
     ]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=45)
@@ -282,8 +307,7 @@ def check_youtube_access() -> tuple[bool, str]:
 def _youtube_candidate_details(video_id: str) -> dict:
     command = [
         "yt-dlp", "-J", f"https://www.youtube.com/watch?v={video_id}",
-        "--no-playlist", "--extractor-args", "youtube:player_client=android_vr",
-        "--quiet", "--no-warnings", *_ytdlp_cookies_args(),
+        "--no-playlist", "--quiet", "--no-warnings", *_ytdlp_cookies_args(),
     ]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=60)
@@ -299,22 +323,30 @@ def _youtube_candidates(
     expected_duration: float | None = None,
     alt_artist: str | None = None,
 ) -> list[dict]:
-    queries = [f"{artist} {title}"]
-    queries.append(f"{artist} {title} {album}" if album else f"{artist} {title} audio")
+    search_titles = [title]
+    stripped_title = _strip_nonvariant_parenthetical(title)
+    if stripped_title and stripped_title != title:
+        search_titles.append(stripped_title)
+    queries = []
+    for search_title in search_titles:
+        queries.append(f"{artist} {search_title}")
+        queries.append(
+            f"{artist} {search_title} {album}" if album else f"{artist} {search_title} audio"
+        )
     # Resolved catalog artist and title can be in different scripts (kanji artist,
     # romaji title) - a mixed-script query finds worse results, so also try the
     # caller's originally-typed artist name if it differs.
     if alt_artist and slug(alt_artist) != slug(artist):
-        queries.append(f"{alt_artist} {title}")
-        if album:
-            queries.append(f"{alt_artist} {title} {album}")
+        for search_title in search_titles:
+            queries.append(f"{alt_artist} {search_title}")
+            if album:
+                queries.append(f"{alt_artist} {search_title} {album}")
     ranked = []
     seen = set()
     for query in dict.fromkeys(queries):
         command = [
             "yt-dlp", f"ytsearch10:{query}",
             "--dump-single-json", "--flat-playlist",
-            "--extractor-args", "youtube:player_client=android_vr",
             "--quiet", "--no-warnings", *_ytdlp_cookies_args(),
         ]
         try:
@@ -440,14 +472,19 @@ def _youtube_music_candidates(
     expected_duration: float | None = None,
     alt_artist: str | None = None,
 ) -> list[dict]:
-    query = f"{artist} {title}"
+    query = f"{artist} {_strip_nonvariant_parenthetical(title)}"
     if album:
         query += f" {album}"
-    search_url = "https://music.youtube.com/search?" + urllib.parse.urlencode({"q": query})
+    # The music.youtube.com search extractor currently returns no song rows for
+    # these queries; YouTube's songs-filtered search provides the same pool.
+    search_url = (
+        "https://www.youtube.com/results?"
+        + urllib.parse.urlencode({"search_query": query})
+        + "&sp=EgIQAQ%3D%3D"
+    )
     command = [
         "yt-dlp", search_url, "--dump-single-json", "--flat-playlist",
-        "--playlist-end", "20", "--quiet", "--no-warnings",
-        "--extractor-args", "youtube:player_client=android_vr", *_ytdlp_cookies_args(),
+        "--playlist-end", "20", "--quiet", "--no-warnings", *_ytdlp_cookies_args(),
     ]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=45)
@@ -682,29 +719,46 @@ def _fetch_candidate(
                 return False, fetch_error, False
             result = subprocess.CompletedProcess([], 0, "", "")
         else:
-            command = [
-                "yt-dlp", candidate["_download_url"],
-                "--extract-audio", "--audio-format", "mp3", "--audio-quality", "0",
-                "--output", str(temp_dir / "%(id)s.%(ext)s"),
-                "--add-metadata", "--no-playlist", "--no-cache-dir",
-                "--extractor-args", "youtube:player_client=android_vr",
-                "--quiet", "--no-warnings", *_ytdlp_cookies_args(),
-            ]
-            if not expected_duration:
-                command.extend(["--match-filter", "duration < 600"])
-            for attempt in range(2):
-                try:
-                    result = subprocess.run(command, capture_output=True, text=True, timeout=180)
-                except subprocess.TimeoutExpired:
-                    if attempt == 0:
-                        time.sleep(2)
-                        continue
-                    return False, "timeout", False
-                except FileNotFoundError:
-                    return False, "yt-dlp is not installed", False
-                if result.returncode == 0 or attempt == 1 or not _TRANSIENT_NETWORK_RE.search(result.stderr or ""):
+            is_youtube = candidate.get("_source") in {"YouTube", "YouTube Music"}
+            # yt-dlp's default client selection changes between releases; one
+            # pinned client (android_vr) started returning 403 on media URLs.
+            # Try the default first, then one alternate client, and retry only
+            # transient network failures on each.
+            client_variants = [None, "tv_embedded"] if is_youtube else [None]
+            result = None
+            for client in client_variants:
+                command = [
+                    "yt-dlp", candidate["_download_url"],
+                    "--extract-audio", "--audio-format", "mp3", "--audio-quality", "0",
+                    "--output", str(temp_dir / "%(id)s.%(ext)s"),
+                    "--add-metadata", "--no-playlist", "--no-cache-dir",
+                    "--quiet", "--no-warnings", *_ytdlp_cookies_args(),
+                ]
+                if client:
+                    command.extend(["--extractor-args", f"youtube:player_client={client}"])
+                if not expected_duration:
+                    command.extend(["--match-filter", "duration < 600"])
+                for attempt in range(2):
+                    try:
+                        result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+                    except subprocess.TimeoutExpired:
+                        if attempt == 0:
+                            time.sleep(2)
+                            continue
+                        result = subprocess.CompletedProcess(command, 1, "", "timeout")
+                        break
+                    except FileNotFoundError:
+                        return False, "yt-dlp is not installed", False
+                    if result.returncode == 0 or attempt == 1 or not _TRANSIENT_NETWORK_RE.search(result.stderr or ""):
+                        break
+                    time.sleep(2)
+                if result is not None and result.returncode == 0:
                     break
-                time.sleep(2)
+                for leftover in temp_dir.iterdir():
+                    if leftover.is_dir():
+                        shutil.rmtree(leftover, ignore_errors=True)
+                    else:
+                        leftover.unlink(missing_ok=True)
 
         downloaded = _best_downloaded_mp3(temp_dir)
         if result.returncode != 0 or downloaded is None:
