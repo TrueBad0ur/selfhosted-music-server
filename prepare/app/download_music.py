@@ -63,6 +63,9 @@ _UNREQUESTED_VARIANTS = (
     "remix", "instrumental", "karaoke", "cover", "acapella", "slowed",
     "sped up", "nightcore", "live", "feat", "trailer", "full album",
     "first two tracks", "medley", "mashup",
+    "reaction", "react", "реакция", "концерт", "concert", "караоке",
+    "кавер", "ремикс", "минус", "минусовка", "выступление", "фестиваль",
+    "festival", "сольник", "инструментал", "акустика", "acoustic",
 )
 _QUALIFIER_MARKERS = (*_UNREQUESTED_VARIANTS, "mix", "version", "edit", "версия", "акустик")
 
@@ -81,6 +84,8 @@ def _strip_nonvariant_parenthetical(value: str) -> str:
         ):
             return value.strip()
         value = value[:match.start()].strip()
+
+
 _CJK_RE = re.compile(r"[぀-ヿ㐀-鿿豈-﫿]")
 _REMASTER_TITLE_RE = re.compile(r"\bremaster(?:ed)?\b", re.IGNORECASE)
 _TRAILING_PAREN_RE = re.compile(r"\s*[\(\[][\d./\-]+[\)\]]\s*$")
@@ -175,13 +180,16 @@ def _youtube_candidate_score(
     if not wanted or not found_without_artist:
         return -1
 
-    if slug(title) == slug(artist) and found_without_artist != wanted:
+    exact_title_match = found_without_artist == wanted or bool(
+        title_variants(matching_title) & title_variants(found_without_artist)
+    )
+    if slug(title) == slug(artist) and not exact_title_match:
         return -1
 
     duration = candidate.get("duration")
     is_remaster = bool(_REMASTER_TITLE_RE.search(candidate_title))
     if not duration and not (candidate.get("channel") or candidate.get("uploader")) \
-            and found_without_artist != wanted:
+            and not exact_title_match:
         return -1
     if duration and float(duration) >= 600 and not expected_duration:
         return -1
@@ -235,13 +243,13 @@ def _youtube_candidate_score(
     elif len(wanted) <= 4:
         # Short titles need a tight match, but a suffix match (not just exact)
         # handles duets where only the requested artist's prefix got stripped.
-        if found_without_artist == wanted:
+        if exact_title_match:
             score = 120.0
         elif found_without_artist.endswith(wanted):
             score = 105.0
         else:
             return -1
-    elif found_without_artist == wanted:
+    elif exact_title_match:
         score = 120.0
     elif wanted in found_without_artist:
         score = 100.0
