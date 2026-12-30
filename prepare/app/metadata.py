@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import html
+import os
 import re
 import threading
 import time
@@ -14,6 +15,8 @@ from functools import lru_cache
 from pathlib import Path
 
 MUSICBRAINZ_BASE = "https://musicbrainz.org/ws/2"
+LASTFM_BASE = "https://ws.audioscrobbler.com/2.0/"
+LASTFM_PLACEHOLDER = "2a96cbd8b46e442fc41c2b86b821562f"
 USER_AGENT = "SelfhostedMusicServer/1.0 (https://github.com/TrueBad0ur/selfhosted-music-server)"
 _MUSICBRAINZ_LOCK = threading.Lock()
 _MUSICBRAINZ_LAST_REQUEST = 0.0
@@ -240,7 +243,7 @@ def best_cover_url(images: list[dict], preferred: str | None = None) -> str:
     for size in sizes:
         for image in images or []:
             url = image.get("#text", "")
-            if image.get("size") == size and url:
+            if image.get("size") == size and url and LASTFM_PLACEHOLDER not in url:
                 return url
     return ""
 
@@ -269,6 +272,21 @@ def _musicbrainz_request(url: str, timeout: float = 15) -> dict:
         result = _json_request(url, timeout)
         _MUSICBRAINZ_LAST_REQUEST = time.monotonic()
         return result
+
+
+def _lastfm_key() -> str:
+    return os.environ.get("LASTFM_APIKEY", "") or os.environ.get("LASTFM_KEY", "")
+
+
+def lastfm_request(method: str, params: dict, timeout: float = 15) -> dict:
+    """Call a public Last.fm API method when an API key is configured."""
+    api_key = _lastfm_key()
+    if not api_key:
+        return {}
+    query = urllib.parse.urlencode({
+        **params, "method": method, "api_key": api_key, "format": "json",
+    })
+    return _json_request(f"{LASTFM_BASE}?{query}", timeout)
 
 
 def _text_request(url: str, timeout: float = 15) -> str:
@@ -414,41 +432,51 @@ def _musicbrainz_artist_search(artist: str, limit: int = 12) -> list[dict]:
     return list(data.get("artists") or [])
 
 
-def artist_search(artist: str, limit: int = 12) -> list[dict]:
-    """Merge Deezer and MusicBrainz artist search results."""
-    merged = []
-    deezer_by_slug = {}
-    for item in _deezer_artist_search(artist, limit):
+def _lastfm_artist_search(artist: str, limit: int = 12) -> list[dict]:
+    data = lastfm_request("artist.search", {"artist": artist, "limit": limit})
+    matches = data.get("results", {}).get("artistmatches", {}).get("artist", [])
+    if isinstance(matches, dict):
+        matches = [matches]
+    result = []
+    for item in matches:
         name = str(item.get("name") or "").strip()
-        key = slug(name)
-        if not name or not key:
+        if not name:
             continue
-        candidate = {
+        images = item.get("image") or []
+        if isinstance(images, dict):
+            images = [images]
+        result.append({
             "name": name,
-            "listeners": int(item.get("nb_fan") or 0),
-            "image": _catalog_images(str(item.get("picture_medium") or "")),
-        }
-        current = deezer_by_slug.get(key)
-        candidate_rank = (name.casefold() == artist.casefold(), candidate["listeners"])
-        current_rank = (
-            current["name"].casefold() == artist.casefold(), current["listeners"],
-        ) if current else (False, -1)
-        if current is None or candidate_rank > current_rank:
-            deezer_by_slug[key] = candidate
-    merged = list(deezer_by_slug.values())
-    seen = set(deezer_by_slug)
-    for item in _musicbrainz_artist_search(artist, limit):
-        name = str(item.get("name") or "").strip()
+            "listeners": int(item.get("listeners") or 0),
+            "image": images,
+        })
+    return result
+
+
+def artist_search(artist: str, limit: int = 12) -> list[dict]:
+    """Merge Last.fm (when configured), Deezer, and MusicBrainz results."""
+    merged = []
+    seen = set()
+
+    def add(name: str, listeners: int, image: list, **extra) -> None:
         key = slug(name)
         if not name or not key or key in seen:
-            continue
+            return
         seen.add(key)
-        merged.append({
-            "name": name, "listeners": 0, "image": [],
-            "mbid": str(item.get("id") or ""),
-        })
-        if len(merged) >= limit:
-            break
+        merged.append({"name": name, "listeners": listeners, "image": image, **extra})
+
+    for item in _lastfm_artist_search(artist, limit):
+        add(item["name"], item["listeners"], item["image"])
+    for item in _deezer_artist_search(artist, limit):
+        name = str(item.get("name") or "").strip()
+        add(
+            name,
+            int(item.get("nb_fan") or 0),
+            _catalog_images(str(item.get("picture_medium") or "")),
+        )
+    for item in _musicbrainz_artist_search(artist, limit):
+        name = str(item.get("name") or "").strip()
+        add(name, 0, [], mbid=str(item.get("id") or ""))
     merged.sort(
         key=lambda item: (
             slug(item["name"]) == slug(artist),
@@ -496,8 +524,43 @@ def _best_deezer_artist_match(matches: list[dict], artist: str) -> dict | None:
     )
 
 
+def _lastfm_artist_top_tracks(artist: str, limit: int = 20) -> list[str]:
+    data = lastfm_request(
+        "artist.getTopTracks",
+        {"artist": artist, "limit": limit * 3, "autocorrect": "1"},
+    )
+    tracks = data.get("toptracks", {}).get("track", [])
+    if isinstance(tracks, dict):
+        tracks = [tracks]
+    trailing_bracket_re = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$")
+    seen = set()
+    result = []
+    for track in tracks:
+        name = track.get("name") or ""
+        if not name:
+            continue
+        bare_name = name
+        while True:
+            stripped = trailing_bracket_re.sub("", bare_name)
+            if stripped == bare_name:
+                break
+            bare_name = stripped
+        key = slug(bare_name)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(name)
+        if len(result) >= limit:
+            break
+    return result
+
+
 def artist_top_tracks(artist: str, limit: int = 20) -> list[str]:
-    """Return Deezer's ranked tracks for compilation-style local albums."""
+    """Return Last.fm's ranked tracks, falling back to Deezer."""
+    if _lastfm_key():
+        tracks = _lastfm_artist_top_tracks(artist, limit)
+        if tracks:
+            return tracks
     matches = _deezer_artist_search(artist, 10)
     exact = _best_deezer_artist_match(matches, artist)
     if not exact or not exact.get("id"):
@@ -569,23 +632,63 @@ def _musicbrainz_artist_release_groups(artist: str, limit: int = 200) -> list[di
     return groups
 
 
+def _lastfm_artist_album_entries(artist: str, limit: int = 200) -> list[dict]:
+    data = lastfm_request(
+        "artist.getTopAlbums",
+        {"artist": artist, "limit": min(limit, 100), "autocorrect": "1"},
+    )
+    albums = data.get("topalbums", {}).get("album", [])
+    if isinstance(albums, dict):
+        albums = [albums]
+    entries = []
+    for album in albums:
+        name = str(album.get("name") or "").strip()
+        if not name or name == "[unknown]":
+            continue
+        images = album.get("image") or []
+        if isinstance(images, dict):
+            images = [images]
+        entries.append({
+            "name": name,
+            "playcount": int(album.get("playcount") or 0),
+            "images": images,
+            "type": "",
+            "year": "",
+        })
+    return entries
+
+
 def artist_album_entries(artist: str, limit: int = 50) -> list[dict]:
-    """Return a ranked Deezer catalog completed with canonical MusicBrainz releases."""
+    """Return Last.fm's top albums, enriched by Deezer and MusicBrainz metadata."""
     entries = []
     by_slug = {}
+    for entry in _lastfm_artist_album_entries(artist, limit):
+        key = slug(entry["name"])
+        if key and key not in by_slug:
+            by_slug[key] = entry
+            entries.append(entry)
+
     for album in _deezer_artist_albums(artist, limit):
         name = str(album.get("title") or "").strip()
         key = slug(name)
-        if not name or not key or key in by_slug:
+        if not name or not key:
             continue
         record_type = str(album.get("record_type") or "").upper()
         album_type = "EP" if record_type == "EP" else record_type.title()
+        images = _catalog_images(str(album.get("cover_medium") or album.get("cover_big") or ""))
+        year = str(album.get("release_date") or "")[:4]
+        if key in by_slug:
+            existing = by_slug[key]
+            existing["images"] = existing.get("images") or images
+            existing["type"] = existing.get("type") or album_type
+            existing["year"] = existing.get("year") or year
+            continue
         entry = {
             "name": name,
             "playcount": int(album.get("fans") or 0),
-            "images": _catalog_images(str(album.get("cover_medium") or album.get("cover_big") or "")),
+            "images": images,
             "type": album_type,
-            "year": str(album.get("release_date") or "")[:4],
+            "year": year,
         }
         by_slug[key] = entry
         entries.append(entry)
@@ -599,10 +702,12 @@ def artist_album_entries(artist: str, limit: int = 50) -> list[dict]:
         key = slug(name)
         if not name or not key:
             continue
+        canonical_year = str(group.get("first-release-date") or "")[:4]
         if key in by_slug:
-            canonical_year = str(group.get("first-release-date") or "")[:4]
+            existing = by_slug[key]
             if canonical_year:
-                by_slug[key]["year"] = canonical_year
+                existing["year"] = canonical_year
+            existing["type"] = existing.get("type") or str(group.get("primary-type") or "")
             continue
         group_id = str(group.get("id") or "")
         entry = {
@@ -613,7 +718,7 @@ def artist_album_entries(artist: str, limit: int = 50) -> list[dict]:
                 if group_id else ""
             ),
             "type": str(group.get("primary-type") or ""),
-            "year": str(group.get("first-release-date") or "")[:4],
+            "year": canonical_year,
         }
         by_slug[key] = entry
         entries.append(entry)
@@ -681,22 +786,100 @@ def split_artist_credit(value: str | list[str]) -> list[str]:
     return result
 
 
+def _tracks_from_album(album: dict) -> list[str]:
+    tracks = album.get("tracks", {}).get("track", [])
+    if isinstance(tracks, dict):
+        tracks = [tracks]
+    return [track.get("name", "") for track in tracks if track.get("name")]
+
+
+def _lastfm_track_artists(album: dict, fallback: str) -> list[list[str]]:
+    tracks = album.get("tracks", {}).get("track", [])
+    if isinstance(tracks, dict):
+        tracks = [tracks]
+    result = []
+    for track in tracks:
+        credit = track.get("artist") or fallback
+        if isinstance(credit, dict):
+            credit = credit.get("name") or fallback
+        result.append(split_artist_credit(str(credit)))
+    return result
+
+
+def lastfm_album_info(artist: str, album: str) -> dict:
+    """Return Last.fm's album tracklist, artist credits, year, and cover."""
+    data = lastfm_request(
+        "album.getInfo",
+        {"artist": artist, "album": album, "autocorrect": "1"},
+    )
+    info = data.get("album", {}) or {}
+    if not isinstance(info, dict):
+        info = {}
+    tracks = _tracks_from_album(info)
+    track_artists = _lastfm_track_artists(info, artist)
+    images = info.get("image", [])
+    if isinstance(images, dict):
+        images = [images]
+    cover_url = best_cover_url(images)
+
+    if not tracks or not cover_url:
+        search = lastfm_request("album.search", {"album": album, "limit": 10})
+        for candidate in search.get("results", {}).get("albummatches", {}).get("album", []):
+            if slug(candidate.get("artist", "")) != slug(artist):
+                continue
+            cover_url = cover_url or best_cover_url(candidate.get("image", []))
+            if not tracks and candidate.get("name") != album:
+                alternate = lastfm_request(
+                    "album.getInfo",
+                    {"artist": artist, "album": candidate.get("name", ""), "autocorrect": "1"},
+                ).get("album", {}) or {}
+                tracks = _tracks_from_album(alternate)
+                track_artists = _lastfm_track_artists(alternate, artist)
+            if tracks and cover_url:
+                break
+
+    canonical_artist = info.get("artist")
+    if isinstance(canonical_artist, dict):
+        canonical_artist = canonical_artist.get("name")
+    published = (info.get("wiki", {}) or {}).get("published", "") or ""
+    year_match = re.search(r"\b(?:19|20)\d{2}\b", published)
+    return {
+        "name": info.get("name") or album,
+        "artist": canonical_artist or artist,
+        "year": year_match.group() if year_match else "",
+        "tracks": tracks,
+        "durations": [],
+        "artists": track_artists,
+        "cover_url": cover_url,
+    }
+
+
 def album_info(artist: str, album: str, delay: float = 0) -> dict:
+    lastfm = lastfm_album_info(artist, album)
     mb_info = musicbrainz_album_info(artist, album)
     if delay:
         time.sleep(delay)
-    tracks = mb_info.get("tracks") or []
+    tracks = lastfm.get("tracks") or mb_info.get("tracks") or []
     return {
-        "name": mb_info.get("name") or album,
-        "artist": mb_info.get("artist") or artist,
-        "year": mb_info.get("year") or "",
+        "name": lastfm.get("name") or mb_info.get("name") or album,
+        "artist": lastfm.get("artist") or mb_info.get("artist") or artist,
+        "year": mb_info.get("year") or lastfm.get("year") or "",
         "tracks": tracks,
-        "track_source": "musicbrainz",
-        "catalogs": {"musicbrainz": tracks},
-        "catalog_durations": {"musicbrainz": mb_info.get("durations") or []},
-        "catalog_artists": {"musicbrainz": mb_info.get("artists") or []},
-        "cover_url": mb_info.get("cover_url") or "",
-        "error": None if tracks else "no MusicBrainz track listing",
+        "track_source": "lastfm" if lastfm.get("tracks") else "musicbrainz",
+        "catalogs": {
+            "lastfm": lastfm.get("tracks") or [],
+            "musicbrainz": mb_info.get("tracks") or [],
+        },
+        "catalog_durations": {
+            "lastfm": [],
+            "musicbrainz": mb_info.get("durations") or [],
+        },
+        "catalog_artists": {
+            "lastfm": lastfm.get("artists") or [],
+            "musicbrainz": mb_info.get("artists") or [],
+        },
+        "cover_url": lastfm.get("cover_url") or mb_info.get("cover_url") or "",
+        "error": None if tracks else "no album track listing",
     }
 
 
@@ -942,7 +1125,7 @@ def verified_album_info(
     })
     catalogs = {name: tracks for name, tracks in catalogs.items() if tracks}
 
-    priority = ("deezer", "itunes", "musicbrainz", "fourwords")
+    priority = ("lastfm", "deezer", "itunes", "musicbrainz", "fourwords")
     info["catalog_choices"] = {
         source: catalogs[source] for source in priority if source in catalogs
     }
@@ -1060,7 +1243,7 @@ def verified_album_info(
         track_durations.append(duration)
     info["track_durations"] = track_durations
     track_artists = []
-    artist_priority = ("musicbrainz", "itunes", "deezer", "fourwords")
+    artist_priority = ("lastfm", "musicbrainz", "itunes", "deezer", "fourwords")
     for track_title in info["tracks"]:
         credits = []
         for source in artist_priority:
@@ -1083,7 +1266,31 @@ def verified_album_info(
     return info
 
 
+def lastfm_track_info(artist: str, title: str) -> dict:
+    data = lastfm_request(
+        "track.getInfo",
+        {"artist": artist, "track": title, "autocorrect": "1"},
+    )
+    track = data.get("track", {}) or {}
+    if not isinstance(track, dict):
+        return {}
+    track_artist = track.get("artist", {})
+    if isinstance(track_artist, dict):
+        track_artist = track_artist.get("name")
+    return {
+        "title": track.get("name") or "",
+        "artist": track_artist or artist,
+        "album": (track.get("album") or {}).get("title"),
+    }
+
+
 def track_info(artist: str, title: str, delay: float = 0) -> dict:
+    if _lastfm_key():
+        lastfm = lastfm_track_info(artist, title)
+        if lastfm.get("title"):
+            if delay:
+                time.sleep(delay)
+            return lastfm
     resolved = resolve_track_metadata([artist], title)
     if delay:
         time.sleep(delay)

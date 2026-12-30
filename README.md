@@ -62,6 +62,8 @@ matching the value configured in the Authentik-aware reverse proxy — see `.env
 ```env
 NAVIDROME_USER=admin
 NAVIDROME_PASSWORD=yourpassword
+LASTFM_APIKEY=your_key
+LASTFM_SECRET=your_secret
 POSTGRES_PASSWORD=yourdbpassword
 ```
 
@@ -167,6 +169,37 @@ library; the current library is ~21.6k tracks, so expect to re-tune playlist cou
 
 ---
 
+## Last.fm API
+
+Last.fm is optional. With `LASTFM_APIKEY` configured, the Web UI and downloader use it as an
+additional catalog source, and Navidrome enables its Last.fm agent for artist metadata and
+scrobbling.
+
+Create an API account at <https://www.last.fm/api/account/create>:
+
+| Field | Value |
+|---|---|
+| Application name | `selfhosted-music-server` |
+| Application description | Self-hosted Navidrome music server and library tools |
+| Callback URL | `https://<your-domain>/api/lastfm/link/callback` |
+| Application homepage | `https://<your-domain>/` |
+
+If the form rejects the path in Callback URL, use `https://<your-domain>/` — Navidrome sends
+its link callback dynamically (`/api/lastfm/link/callback?uid=...`) when a user connects their
+Last.fm account.
+
+Put the generated values in `application/.env`:
+
+```env
+LASTFM_APIKEY=your_api_key
+LASTFM_SECRET=your_shared_secret
+```
+
+`LASTFM_SECRET` is needed by Navidrome for account linking/scrobbling; catalog lookups only use
+`LASTFM_APIKEY`. Restart `navidrome`, `web`, and rebuild/re-run `prepare` after changing it.
+
+---
+
 ## External Setup
 
 The current deployment is a single host; this section is kept for an optional split of
@@ -233,8 +266,8 @@ See that repo's `BUILDING.md` for how to build and sign it.
 A small Flask app (`application/web/web.py` + `static/index.html`) served at `/tools/`, behind
 the same Authentik SSO as the rest of the stack. Tabs:
 
-- **Search** — search an artist, browse their popular albums (MusicBrainz, Deezer, iTunes,
-  4words), download any of them.
+- **Search** — search an artist, browse their popular albums (Last.fm when configured, plus
+  MusicBrainz, Deezer, iTunes, 4words), download any of them.
 - **Library** — browse what's already on disk; per-album "check missing" against the catalog,
   fill in gaps, and preview/replace an individual track's source.
 - **Downloads** — live log of running/finished download jobs.
@@ -381,7 +414,8 @@ Tracks in playlist folders get `album` forced to the folder name to avoid pollut
 
 ## Downloading Music — download_music.py
 
-Downloads tracks from YouTube via [yt-dlp](https://github.com/yt-dlp/yt-dlp), using MusicBrainz, Deezer, iTunes, and 4words for metadata and track listings.
+Downloads tracks from YouTube via [yt-dlp](https://github.com/yt-dlp/yt-dlp), using Last.fm
+(when configured), MusicBrainz, Deezer, iTunes, and 4words for metadata and track listings.
 
 ### Prerequisites
 
@@ -391,9 +425,10 @@ directly also works if those are installed locally, but that is not the deployme
 
 ### Setup
 
-`prepare/.env` already contains `MUSIC_DIR`; no metadata API key is required. MusicBrainz and
-Cover Art Archive are the canonical sources; Deezer, iTunes, and 4words provide ranking and
-independent verification.
+`prepare/.env` already contains `MUSIC_DIR`; no metadata API key is required, though
+`LASTFM_APIKEY` enables Last.fm as an additional catalog source. MusicBrainz and Cover Art
+Archive are the canonical sources; Deezer, iTunes, and 4words provide ranking and independent
+verification.
 
 ### Usage
 
@@ -430,7 +465,7 @@ dm --album "Rammstein" "Mutter" --out /music --catalog-source musicbrainz
 
 ### How it works
 
-1. Tracklist is verified against multiple catalogs (MusicBrainz, Deezer, iTunes, 4words) and requires either agreement between two of them or an explicit `--catalog-source` pick — avoids publishing a wrong/incomplete tracklist from a single bad source.
+1. Tracklist is verified against multiple catalogs (Last.fm when configured, MusicBrainz, Deezer, iTunes, 4words) and requires either agreement between two of them or an explicit `--catalog-source` pick — avoids publishing a wrong/incomplete tracklist from a single bad source.
 2. Compares against files already in `--dest` using slug-normalized matching (ignores case, punctuation, spaces, transliteration) — existing tracks are skipped.
 3. For each missing track: searches YouTube (+YouTube Music, SoundCloud, Zaycev, Pesni.me), scores candidates on title/artist/duration match, downloads the best one as MP3 via yt-dlp/ffmpeg. Cyrillic and Japanese katakana titles are transliterated to romaji for matching against romanized upload titles; kanji titles fall back to duration + the artist's own YouTube "Topic" channel.
 4. All tracks stage into a hidden temp folder first — the whole album is only moved into place once **every** track succeeds (pass `--allow-partial` to publish whatever did succeed instead). A lock file prevents two concurrent runs (a web click + a manual CLI run) from both redownloading the same album.
@@ -624,6 +659,8 @@ Requires AVX2. In Proxmox: VM → Hardware → Processors → CPU type: `host`.
 |---|---|
 | `NAVIDROME_USER` | Navidrome username |
 | `NAVIDROME_PASSWORD` | Navidrome password |
+| `LASTFM_APIKEY` | Last.fm API key (catalog search + Navidrome Last.fm agent) |
+| `LASTFM_SECRET` | Last.fm shared secret (Navidrome scrobbling/linking) |
 | `DOCKER_DNS` | DNS resolver for the Navidrome container (default `1.1.1.1`) |
 | `POSTGRES_PASSWORD` | DB password (default: `audiomusepassword`) |
 | `AI_MODEL_PROVIDER` | `NONE`, `OLLAMA`, `OPENAI`, `GEMINI`, `MISTRAL` |
